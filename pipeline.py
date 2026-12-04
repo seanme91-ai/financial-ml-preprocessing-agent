@@ -100,9 +100,13 @@ ASSET_SLUGS: dict[str, str] = {
     "Brent Crude (USD/bbl)": "brent",
     "Copper (USD/lb)": "copper",
     "Natural Gas (USD/MMBtu)": "natgas",
+    "RBOB Gasoline (USD/gal)": "rbob",
+    "Heating Oil (USD/gal)": "heating_oil",
     "Wheat (USc/bu)": "wheat",
     "Corn (USc/bu)": "corn",
     "Soybeans (USc/bu)": "soybeans",
+    "Soybean Oil (USc/lb)": "soyoil",
+    "Soybean Meal (USD/st)": "soymeal",
     "Coffee (USc/lb)": "coffee",
     "Sugar (USc/lb)": "sugar",
     "DXY": "dxy",
@@ -111,6 +115,7 @@ ASSET_SLUGS: dict[str, str] = {
     "GBP/USD": "gbpusd",
     "USD/CNY": "usdcny",
     "USD/SGD": "usdsgd",
+    "USD/MYR": "usdmyr",
     "US 2Y Yield (pct)": "us2y",
     "US 10Y Yield (pct)": "us10y",
     "US 30Y Yield (pct)": "us30y",
@@ -147,9 +152,13 @@ ASSET_CATEGORIES: dict[str, str] = {
     "Brent Crude (USD/bbl)": "Commodity (Energy)",
     "Copper (USD/lb)": "Commodity (Industrial Metals)",
     "Natural Gas (USD/MMBtu)": "Commodity (Energy)",
+    "RBOB Gasoline (USD/gal)": "Commodity (Energy)",
+    "Heating Oil (USD/gal)": "Commodity (Energy)",
     "Wheat (USc/bu)": "Commodity (Agriculture)",
     "Corn (USc/bu)": "Commodity (Agriculture)",
     "Soybeans (USc/bu)": "Commodity (Agriculture)",
+    "Soybean Oil (USc/lb)": "Commodity (Agriculture)",
+    "Soybean Meal (USD/st)": "Commodity (Agriculture)",
     "Coffee (USc/lb)": "Commodity (Softs)",
     "Sugar (USc/lb)": "Commodity (Softs)",
     "DXY": "FX Index",
@@ -158,6 +167,7 @@ ASSET_CATEGORIES: dict[str, str] = {
     "GBP/USD": "FX Spot",
     "USD/CNY": "FX Spot",
     "USD/SGD": "FX Spot",
+    "USD/MYR": "FX Spot",
     "US 2Y Yield (pct)": "Sovereign Yield",
     "US 10Y Yield (pct)": "Sovereign Yield",
     "US 30Y Yield (pct)": "Sovereign Yield",
@@ -807,10 +817,10 @@ def audit_and_clean(
 
 def engineer_cross_asset_ratios(clean_df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]]]:
     """
-    Engineer 48 economically meaningful cross-asset price ratios, FX-adjusted equity ratios,
-    FX crosses, and macro yield/rate spreads. All price ratios guarded against <= 0.
+    Engineer 55 economically meaningful cross-asset price ratios, refining/crush spreads,
+    FX-adjusted equity ratios, FX crosses, and macro yield/rate spreads. All price ratios guarded against <= 0.
     """
-    print("[3/6] Engineering 48 cross-asset ratios, USD-adjusted equity ratios, spreads & FX crosses")
+    print("[3/6] Engineering cross-asset ratios, refining/crush spreads, USD-adjusted equity ratios & FX crosses")
     d = clean_df
     ratios = pd.DataFrame({"Date": d["Date"]})
     meta: list[dict[str, str]] = []
@@ -836,16 +846,22 @@ def engineer_cross_asset_ratios(clean_df: pd.DataFrame) -> tuple[pd.DataFrame, l
             }
         )
 
-    # 1. Commodities & Inflation/Growth (10)
+    # 1. Commodities, Refining Cracks, Soy Crush & Inflation/Growth (16)
     add_ratio("Gold_Silver_Ratio", safe_pos_ratio(d["Gold (USD/oz)"], d["Silver (USD/oz)"]), "Commodities & Inflation", "Gold / Silver", "Precious metals risk aversion & industrial-vs-monetary demand gauge", "Ratio")
     add_ratio("Copper_Gold_Ratio", safe_pos_ratio(d["Copper (USD/lb)"], d["Gold (USD/oz)"]), "Commodities & Inflation", "Copper / Gold", "Classic global industrial growth & reflation vs safe-haven proxy (tracks 10Y yields)", "Ratio")
     add_ratio("WTI_Gold_Ratio", safe_pos_ratio(d["WTI Crude (USD/bbl)"], d["Gold (USD/oz)"]), "Commodities & Inflation", "WTI / Gold", "Energy purchasing power in gold terms; cyclical inflation impulse", "Ratio")
     add_ratio("Brent_WTI_Ratio", safe_pos_ratio(d["Brent Crude (USD/bbl)"], d["WTI Crude (USD/bbl)"]), "Commodities & Inflation", "Brent / WTI", "Seaborne global crude vs US Cushing benchmark relative valuation", "Ratio")
     add_ratio("Brent_WTI_Spread", d["Brent Crude (USD/bbl)"] - d["WTI Crude (USD/bbl)"], "Commodities & Inflation", "Brent - WTI (USD/bbl)", "US pipeline/storage bottleneck & Atlantic basin crude premium (valid even when WTI < 0)", "Spread")
     add_ratio("WTI_NatGas_Ratio", safe_pos_ratio(d["WTI Crude (USD/bbl)"], d["Natural Gas (USD/MMBtu)"]), "Commodities & Inflation", "WTI / Natural Gas", "Oil-to-gas energy equivalence ratio (6:1 BTU parity benchmark)", "Ratio")
+    add_ratio("RBOB_WTI_Ratio", safe_pos_ratio(d["RBOB Gasoline (USD/gal)"] * 42.0, d["WTI Crude (USD/bbl)"]), "Commodities & Inflation", "(RBOB * 42) / WTI", "US gasoline-to-crude refining value ratio (42 gal/bbl barrel conversion)", "Ratio")
+    add_ratio("HeatingOil_WTI_Ratio", safe_pos_ratio(d["Heating Oil (USD/gal)"] * 42.0, d["WTI Crude (USD/bbl)"]), "Commodities & Inflation", "(Heating Oil * 42) / WTI", "US distillate/diesel-to-crude refining value ratio (42 gal/bbl barrel conversion)", "Ratio")
+    add_ratio("RBOB_HeatingOil_Ratio", safe_pos_ratio(d["RBOB Gasoline (USD/gal)"], d["Heating Oil (USD/gal)"]), "Commodities & Inflation", "RBOB / Heating Oil", "Gasoline vs diesel/distillate seasonal demand ratio (summer driving vs winter heating)", "Ratio")
+    add_ratio("Crack_321_Spread", ((2.0 * d["RBOB Gasoline (USD/gal)"] + d["Heating Oil (USD/gal)"]) * 42.0 / 3.0) - d["WTI Crude (USD/bbl)"], "Commodities & Inflation", "((2*RBOB + HO)*42/3) - WTI (USD/bbl)", "Classic 3-2-1 US refinery gross crack margin (valid even when WTI < 0)", "Spread")
     add_ratio("Copper_WTI_Ratio", safe_pos_ratio(d["Copper (USD/lb)"], d["WTI Crude (USD/bbl)"]), "Commodities & Inflation", "Copper / WTI", "Electrification/industrial metals demand vs fossil energy cost", "Ratio")
     add_ratio("Soybeans_Corn_Ratio", safe_pos_ratio(d["Soybeans (USc/bu)"], d["Corn (USc/bu)"]), "Commodities & Inflation", "Soybeans / Corn", "US Midwest planting-acreage incentive ratio (~2.5 equilibrium)", "Ratio")
     add_ratio("Wheat_Corn_Ratio", safe_pos_ratio(d["Wheat (USc/bu)"], d["Corn (USc/bu)"]), "Commodities & Inflation", "Wheat / Corn", "Food-grain vs feed-grain substitution & geopolitical food-inflation gauge", "Ratio")
+    add_ratio("SoyOil_SoyMeal_Ratio", safe_pos_ratio(d["Soybean Oil (USc/lb)"], d["Soybean Meal (USD/st)"]), "Commodities & Inflation", "Soybean Oil / Soybean Meal", "Biofuel/vegetable-oil share vs livestock-feed protein demand within the soy complex", "Ratio")
+    add_ratio("Soybean_Crush_Spread", (d["Soybean Meal (USD/st)"] * 0.022) + (d["Soybean Oil (USc/lb)"] * 0.11) - (d["Soybeans (USc/bu)"] / 100.0), "Commodities & Inflation", "0.022*SoyMeal + 0.11*SoyOil - Soybeans/100 (USD/bu)", "Classic CBOT soybean board crush processing margin (USD per bushel)", "Spread")
     add_ratio("Coffee_Sugar_Ratio", safe_pos_ratio(d["Coffee (USc/lb)"], d["Sugar (USc/lb)"]), "Commodities & Inflation", "Coffee / Sugar", "Soft commodities relative supply/Brazil weather & discretionary ag ratio", "Ratio")
 
     # 2. Equities vs Hard Assets / Commodities (4)
@@ -901,6 +917,7 @@ def engineer_cross_asset_ratios(clean_df: pd.DataFrame) -> tuple[pd.DataFrame, l
     add_ratio("EUR_JPY_Cross", d["EUR/USD"] * d["USD/JPY"], "Macro Curves & FX Crosses", "EUR/USD * USD/JPY", "Synthetic EUR/JPY cross rate (classic global risk-on/carry FX barometer)", "Ratio")
     add_ratio("GBP_EUR_Cross", safe_pos_ratio(d["GBP/USD"], d["EUR/USD"]), "Macro Curves & FX Crosses", "GBP/USD / EUR/USD", "Synthetic GBP/EUR cross rate (UK vs Eurozone macro relative pricing)", "Ratio")
     add_ratio("SGD_CNY_Cross", safe_pos_ratio(d["USD/CNY"], d["USD/SGD"]), "Macro Curves & FX Crosses", "USD/CNY / USD/SGD", "Synthetic SGD/CNY cross rate (ASEAN MAS NEER hub vs China currency)", "Ratio")
+    add_ratio("SGD_MYR_Cross", safe_pos_ratio(d["USD/MYR"], d["USD/SGD"]), "Macro Curves & FX Crosses", "USD/MYR / USD/SGD", "Synthetic SGD/MYR cross rate (Singapore-Malaysia ASEAN trade & capital corridor)", "Ratio")
 
     return ratios, meta
 
@@ -989,13 +1006,15 @@ def build_ml_dataset(
         if col in late_inception_assets:
             late_feature_names.add(fname)
 
-    # 3. 1-day stationary cross-asset ratio returns & spread changes (22)
+    # 3. 1-day stationary cross-asset ratio returns & spread changes (27)
     core_ratio_1d = [
         "Gold_Silver_Ratio",
         "Copper_Gold_Ratio",
         "WTI_Gold_Ratio",
         "Brent_WTI_Ratio",
+        "RBOB_HeatingOil_Ratio",
         "Soybeans_Corn_Ratio",
+        "SoyOil_SoyMeal_Ratio",
         "SP500_Gold_Ratio",
         "SP500_Copper_Ratio",
         "Nasdaq_SP500_Ratio",
@@ -1007,9 +1026,12 @@ def build_ml_dataset(
         "Gold_TLT_Ratio",
         "EUR_JPY_Cross",
         "GBP_EUR_Cross",
+        "SGD_MYR_Cross",
     ]
     core_spread_1d = [
         "Brent_WTI_Spread",
+        "Crack_321_Spread",
+        "Soybean_Crush_Spread",
         "US_10Y_2Y_Spread",
         "US_30Y_10Y_Spread",
         "US_10Y_FedFunds_Spread",
@@ -1054,6 +1076,8 @@ def build_ml_dataset(
         "Gold_TLT_Ratio",
     ]
     mom_spreads = [
+        "Crack_321_Spread",
+        "Soybean_Crush_Spread",
         "US_10Y_2Y_Spread",
         "US_10Y_FedFunds_Spread",
         "US_CN_10Y_Spread",
@@ -1082,12 +1106,14 @@ def build_ml_dataset(
                 f"{h}d First Difference",
             )
 
-    # 5. Causal rolling 63d & 252d Z-scores (17 series x 2 = 34 cols)
+    # 5. Causal rolling 63d & 252d Z-scores (21 series x 2 = 42 cols)
     z_ratios = [
         "Gold_Silver_Ratio",
         "Copper_Gold_Ratio",
         "WTI_Gold_Ratio",
+        "RBOB_HeatingOil_Ratio",
         "Soybeans_Corn_Ratio",
+        "SoyOil_SoyMeal_Ratio",
         "SP500_Gold_Ratio",
         "SP500_Copper_Ratio",
         "Nasdaq_SP500_Ratio",
@@ -1099,6 +1125,8 @@ def build_ml_dataset(
         "Gold_TLT_Ratio",
     ]
     z_spreads = [
+        "Crack_321_Spread",
+        "Soybean_Crush_Spread",
         "US_10Y_2Y_Spread",
         "US_10Y_FedFunds_Spread",
         "US_CN_10Y_Spread",
@@ -1207,7 +1235,7 @@ def build_ml_dataset(
                 "Column_Name": "is_full_ml_ready",
                 "Category": "ML Readiness Flag",
                 "Formula_or_Source": "1 if 100% of all ML features (incl. BNDX & CN 5Y LPR) non-null else 0",
-                "Economic_Meaning": "Clean training-row mask when ALL 140 signal features are populated (post-2019-08)",
+                "Economic_Meaning": f"Clean training-row mask when ALL {len(all_signal_cols)} signal features are populated (post-2019-08)",
                 "Transformation": "Binary (0/1)",
                 "Inception_Date": clean_df["Date"].iloc[0],
                 "ML_Notes": "Filter is_full_ml_ready == 1 for complete-feature ML training (~2019-2026)",
@@ -1237,7 +1265,7 @@ def build_summary_sheet(
     rows.append(["Metric", "Value", "Details / Rationale", "Status"])
     summary_items = [
         ("Source Google Sheet ID", DEFAULT_SOURCE_ID, "Financial Data Updates (tab: Sheet1)", "Verified"),
-        ("Raw Dimensions", f"{exec_meta['raw_rows']} rows x {exec_meta['raw_cols']} cols", "44 numeric market series + Date + Notes", "Audited"),
+        ("Raw Dimensions", f"{exec_meta['raw_rows']} rows x {exec_meta['raw_cols']} cols", f"{exec_meta['clean_numeric_cols']} numeric market series + Date + Notes", "Audited"),
         ("Clean Weekday Panel", f"{exec_meta['clean_rows']} rows x {exec_meta['clean_numeric_cols']} numeric series", f"Date span: {exec_meta['start_date']} to {exec_meta['end_date']} (0 missing weekdays)", "Clean"),
         ("Chronological Order & Duplicates", f"Monotonic={exec_meta['was_monotonic']}, Duplicates={exec_meta['duplicate_dates']}, BadDates={exec_meta['unparseable_dates']}", "Sorted ascending by Date", "Pass"),
         ("Weekend Rows Dropped", str(exec_meta["weekend_rows_dropped"]), f"Dropped Sat {exec_meta['weekend_dates']} (duplicate Fri closes + cross-vendor USD/CNY +7.33% artifact)", "Fixed"),
@@ -1249,7 +1277,7 @@ def build_summary_sheet(
         ("Cross-Asset Ratios & Spreads", f"{ratios_df.shape[1] - 1} engineered series", "6 economic categories incl. FX-adjusted USD equity ratios & sovereign curves; all guarded for <= 0", "Published"),
         ("ML-Ready Feature Matrix", f"{ml_df.shape[0]} rows x {ml_df.shape[1]} cols", "Strictly causal returns, diffs, 21d/63d momentum, 63d/252d rolling Z-scores, 21d realized vol, calendar & readiness flags", "Published"),
         ("Core ML-Ready Rows (is_core_ml_ready=1)", f"{core_ready_cnt} rows ({round(100*core_ready_cnt/len(ml_df), 1)}%)", f"First ready date: {core_first} (excludes only late-inception BNDX & China 5Y LPR)", "Ready for ML"),
-        ("Full ML-Ready Rows (is_full_ml_ready=1)", f"{full_ready_cnt} rows ({round(100*full_ready_cnt/len(ml_df), 1)}%)", f"First ready date: {full_first} (100% of all 140 signal features populated)", "Ready for ML"),
+        ("Full ML-Ready Rows (is_full_ml_ready=1)", f"{full_ready_cnt} rows ({round(100*full_ready_cnt/len(ml_df), 1)}%)", f"First ready date: {full_first} (100% of all {ml_df.shape[1] - 8} signal features populated)", "Ready for ML"),
     ]
     for item in summary_items:
         rows.append(list(item))
@@ -1264,7 +1292,7 @@ def build_summary_sheet(
 
     rows.append([])
     # Section 3: Per-Column Data Validity Audit
-    rows.append(["SECTION 3: PER-COLUMN DATA VALIDITY & PREPROCESSING AUDIT (44 NUMERIC SERIES)"])
+    rows.append([f"SECTION 3: PER-COLUMN DATA VALIDITY & PREPROCESSING AUDIT ({exec_meta['clean_numeric_cols']} NUMERIC SERIES)"])
     audit_headers = list(col_audit_df.columns)
     rows.append(audit_headers)
     for _, r in col_audit_df.iterrows():

@@ -74,7 +74,7 @@ load_dotenv(BASE_DIR / ".env")
 DEFAULT_SOURCE_ID = os.environ.get("DEST_SHEET_ID", "")
 DEFAULT_DEST_ID = os.environ.get("EXPLORATION_SHEET_ID", "")
 
-# Metadata for all 44 stationary asset columns in Agent 2's ML_Ready_Dataset
+# Metadata for all 49 stationary asset columns in Agent 2's ML_Ready_Dataset
 ASSET_META: dict[str, tuple[str, str, bool]] = {
     # col_name: (Display Name, Asset Class, is_daily_market_traded)
     "ret1d_sp500": ("S&P 500", "Equity (US)", True),
@@ -97,9 +97,13 @@ ASSET_META: dict[str, tuple[str, str, bool]] = {
     "ret1d_brent": ("Brent Crude", "Commodity (Energy)", True),
     "ret1d_copper": ("Copper", "Commodity (Industrial)", True),
     "ret1d_natgas": ("Natural Gas", "Commodity (Energy)", True),
+    "ret1d_rbob": ("RBOB Gasoline", "Commodity (Energy)", True),
+    "ret1d_heating_oil": ("Heating Oil", "Commodity (Energy)", True),
     "ret1d_wheat": ("Wheat", "Commodity (Agriculture)", True),
     "ret1d_corn": ("Corn", "Commodity (Agriculture)", True),
     "ret1d_soybeans": ("Soybeans", "Commodity (Agriculture)", True),
+    "ret1d_soyoil": ("Soybean Oil", "Commodity (Agriculture)", True),
+    "ret1d_soymeal": ("Soybean Meal", "Commodity (Agriculture)", True),
     "ret1d_coffee": ("Coffee", "Commodity (Softs)", True),
     "ret1d_sugar": ("Sugar", "Commodity (Softs)", True),
     "ret1d_dxy": ("DXY", "FX Index", True),
@@ -108,6 +112,7 @@ ASSET_META: dict[str, tuple[str, str, bool]] = {
     "ret1d_gbpusd": ("GBP/USD", "FX Spot", True),
     "ret1d_usdcny": ("USD/CNY", "FX Spot", True),
     "ret1d_usdsgd": ("USD/SGD", "FX Spot", True),
+    "ret1d_usdmyr": ("USD/MYR", "FX Spot", True),
     "chg1d_us2y": ("US 2Y Yield", "Sovereign Yield", True),
     "chg1d_us10y": ("US 10Y Yield", "Sovereign Yield", True),
     "chg1d_us30y": ("US 30Y Yield", "Sovereign Yield", True),
@@ -431,7 +436,7 @@ def infer_factor_theme(loadings_col: np.ndarray, cols: list[str], threshold: flo
     w_rates = share(lambda c: any(k in asset_class(c) for k in ("Yield", "Fixed Income", "Rate")) and c != "ret1d_hyg")
     w_fx = share(lambda c: "FX" in asset_class(c))
     w_metals = share(lambda c: asset_name(c) in ("Gold", "Silver", "Copper"))
-    w_energy = share(lambda c: asset_name(c) in ("WTI Crude", "Brent Crude", "Natural Gas"))
+    w_energy = share(lambda c: asset_class(c) == "Commodity (Energy)")
     w_ag = share(lambda c: "Agriculture" in asset_class(c) or "Softs" in asset_class(c))
 
     if w_rates >= 0.50:
@@ -1496,14 +1501,17 @@ def run_universe_sensitivities(ml_df: pd.DataFrame, daily_35_cols: list[str]) ->
     core_mask = ml_df["is_core_ml_ready"] == 1
     full_mask = ml_df["is_full_ml_ready"] == 1
 
+    n_daily = len(daily_35_cols)
+    n_price_fx = sum(1 for c in daily_35_cols if c.startswith("ret1d_"))
+    n_ylds = n_daily - n_price_fx
     eval_universe(
-        "Primary: Daily_35 (Core 2008-2026)",
+        f"Primary: Daily_{n_daily} (Core 2008-2026)",
         ml_df.loc[core_mask, daily_35_cols],
-        "Primary universe for all 4 methods: 30 daily prices/FX + 5 daily yields; zero constant-window degeneracy",
+        f"Primary universe for all 4 methods: {n_price_fx} daily prices/FX + {n_ylds} daily yields; zero constant-window degeneracy",
         winsor=False,
     )
     eval_universe(
-        "Sensitivity A: Daily_35 Winsorized (+/-5 sigma)",
+        f"Sensitivity A: Daily_{n_daily} Winsorized (+/-5 sigma)",
         ml_df.loc[core_mask, daily_35_cols],
         "Tests robustness against futures-roll jumps & Mar-2020 crisis outliers",
         winsor=True,
@@ -1514,7 +1522,7 @@ def run_universe_sensitivities(ml_df: pd.DataFrame, daily_35_cols: list[str]) ->
         if (c.startswith("ret1d_") or c.startswith("chg1d_")) and c not in LATE_INCEPTION_COLS
     ]
     eval_universe(
-        "Sensitivity B: Core_42 (incl. 7 Stepped Policy/Monthly Rates)",
+        f"Sensitivity B: Core_{len(core_42_cols)} (incl. 7 Stepped Policy/Monthly Rates)",
         ml_df.loc[core_mask, core_42_cols],
         "Includes stepped central bank rates (95%-99.8% zeros); dilutes PC1% and adds noise eigenvalues",
         winsor=False,
@@ -1522,7 +1530,7 @@ def run_universe_sensitivities(ml_df: pd.DataFrame, daily_35_cols: list[str]) ->
 
     daily_36_cols = daily_35_cols + (["ret1d_bndx"] if "ret1d_bndx" in ml_df.columns else [])
     eval_universe(
-        "Sensitivity C: Post-2019 Daily_36 (incl. BNDX, 2019-2026)",
+        f"Sensitivity C: Post-2019 Daily_{len(daily_36_cols)} (incl. BNDX, 2019-2026)",
         ml_df.loc[full_mask, daily_36_cols],
         "Modern post-2019 regime (COVID + inflation shock + AI era) including Global Agg Bond (BNDX)",
         winsor=False,
@@ -1540,7 +1548,7 @@ def run_universe_sensitivities(ml_df: pd.DataFrame, daily_35_cols: list[str]) ->
     } | LATE_INCEPTION_COLS
     core_ml_138 = [c for c in ml_df.columns if c not in excl_meta]
     eval_universe(
-        "Sensitivity D: Full Core ML Matrix (138 Features, 2008-2026)",
+        f"Sensitivity D: Full Core ML Matrix ({len(core_ml_138)} Features, 2008-2026)",
         ml_df.loc[core_mask, core_ml_138],
         "All Agent 2 returns, cross-asset ratios, momentum, Z-scores & vol (high collinearity -> low eff rank)",
         winsor=False,
@@ -1581,7 +1589,7 @@ def build_executive_summary(
         ("Agent Role", "Agent 3: Data Exploration (PCA, Rolling PCA, Factor Analysis, Hierarchical Clustering)", "Consumes Agent 2 ML_Ready_Dataset and publishes 10 formatted analytical & visual tabs", "Active"),
         ("Source Google Sheet ID (Agent 2)", source_id or "Local CSV", "Tab: ML_Ready_Dataset (strictly causal stationary features)", "Verified"),
         ("Destination Google Sheet ID (Agent 3)", dest_id or "Local CSV", "Data Exploration - PCA, FA, Clustering (10 tabs incl. Visual_Dashboard, color scales & 10 charts)", "Published"),
-        ("Primary Analytical Universe", f"{len(cols)} Daily-Traded Multi-Asset Series (daily_35)", "30 daily price/FX log-returns + 5 daily sovereign/money-market yield diffs (Equities 10, FI ETFs 3, Commodities 11, FX 6, Yields 5)", "Clean"),
+        ("Primary Analytical Universe", f"{len(cols)} Daily-Traded Multi-Asset Series (daily_{len(cols)})", f"{sum(1 for c in cols if c.startswith('ret1d_'))} daily price/FX log-returns + {sum(1 for c in cols if c.startswith('chg1d_'))} daily sovereign/money-market yield diffs", "Clean"),
         ("Excluded from Primary Rolling Panel", "7 Stepped/Monthly Rates + 2 Late-Inception Series", "Stepped policy rates (Fed/ECB/BOJ/HK/CN LPR/SG) are 0 on 95.5%-99.8% of days (degenerate in 252d rolling windows); BNDX/CN5Y-LPR analyzed in Sensitivity C", "Documented"),
         ("Sample Window (is_core_ml_ready == 1)", f"{len(dates):,} trading weekdays ({dates.iloc[0]} to {dates.iloc[-1]})", "Zero missing values; ~18.7 years spanning GFC, Euro crisis, China 2015, COVID-19, 2022 inflation shock, and 2023-2026 regime", "Zero NaNs"),
         ("Standardization & Lookahead Control", "Correlation-matrix (unit-variance Z-scores)", "Rolling PCA is 100% strictly causal (trailing [t-W+1..t]); Full-sample PCA/FA/HC are structural exploratory benchmarks (fit inside folds for predictive ML)", "Audited"),
@@ -1612,7 +1620,7 @@ def build_executive_summary(
         ("3. Factor Analysis — Identified Latent Themes", f"{fa_res['m']} Varimax + Promax Factors", " | ".join(f"F{k+1}: {fa_res['themes'][k]}" for k in range(fa_res["m"])), "Factor Analysis"),
         ("4. Hierarchical Clustering — Linkage Cophenetic Fidelity", f"Best={best_coph_m.capitalize()} ({hc_res['cophenetics'][best_coph_m]:.4f}) | Ward={hc_res['cophenetics']['ward']:.4f}", f"Complete={hc_res['cophenetics']['complete']:.4f}, Single={hc_res['cophenetics']['single']:.4f} on metric correlation distance d=sqrt(0.5*(1-rho))", "Clustering"),
         ("4. Hierarchical Clustering — Optimal Ward Partition", f"k = {opt_k} Clusters | Mean Silhouette = {hc_res['ward_sil_mean']:.4f}", " | ".join(f"C{cid}: {lbl}" for cid, lbl in hc_res["cluster_labels_map"].items()), "Clustering"),
-        ("4. Hierarchical Risk Parity (HRP) — Top Diversifiers", f"35-Asset Equal-Vol HRP (Sum = 100.0%)", f"Top 5 HRP allocations (least correlated diversifiers): {top3_hrp_str}", "Clustering/HRP"),
+        ("4. Hierarchical Risk Parity (HRP) — Top Diversifiers", f"{len(cols)}-Asset Equal-Vol HRP (Sum = 100.0%)", f"Top 5 HRP allocations (least correlated diversifiers): {top3_hrp_str}", "Clustering/HRP"),
     ]
     for item in findings:
         rows.append(list(item))
@@ -1645,14 +1653,14 @@ def build_executive_summary(
     tab_guide = [
         ("Executive_Summary", "Overview", "Run metadata, key findings across all 4 methods, 5-universe sensitivity table, tab dictionary", "Start here for executive diagnostics and methodological caveats"),
         ("Visual_Dashboard", "10 Interactive Charts + Leaf Key", "PCA Scree Plot (with PA95 & MP bounds), Variance Explained, Rolling Absorption Ratios, Stock-Bond Regime Flip, AR5 Z-Score & EffRank, Cumulative PC Trends, MLFA Factor Variance, Optimal-k Silhouette, Ward Dendrogram + Leaf Key, HRP Weights", "Visual overview of all 4 statistical methods in one gallery"),
-        ("PCA_Overview_and_Loadings", "35 Components / 35 Assets", "Scree table (Eigenvalues, Horn PA 95th pct, Marchenko-Pastur RMT), heatmap-shaded Correlation Loadings (PC1-PC12), Unit-Norm Eigenvectors (PC1-PC10), Asset % Contributions", "Inspect orthogonal macro risk drivers and build eigenportfolios"),
-        ("PCA_Scores_TimeSeries", "4,825 Days x 10 PCs", "Daily standardized PC1-PC10 time series (sign-oriented: PC1+ = Risk-On)", "Exploratory macro factor attribution & regime visualization"),
-        ("Rolling_PCA_Dynamics", "4,574 Days x 31 Metrics", "Strictly causal trailing 252d & 63d Rolling PCA: PC1-PC5 var %, Absorption Ratios, causal AR5 Z-score, Effective Rank, 21d PC1 drift, bellwether loadings, Stock-Bond coupling, Systemic Regime", "Zero-lookahead systemic risk features safe for live ML / risk-off triggers"),
-        ("Rolling_PCA_Loadings_Snapshots", "Annual + Stress Peaks", "Annual regime averages (2009-2026), year-end & latest PC1 loadings for all 35 assets (with stability stats), top 12 historical systemic stress peaks", "Track structural beta drift (e.g. Stock-Bond correlation flip in 2022+)"),
+        ("PCA_Overview_and_Loadings", f"{len(cols)} Components / {len(cols)} Assets", "Scree table (Eigenvalues, Horn PA 95th pct, Marchenko-Pastur RMT), heatmap-shaded Correlation Loadings (PC1-PC12), Unit-Norm Eigenvectors (PC1-PC10), Asset % Contributions", "Inspect orthogonal macro risk drivers and build eigenportfolios"),
+        ("PCA_Scores_TimeSeries", f"{len(dates):,} Days x 10 PCs", "Daily standardized PC1-PC10 time series (sign-oriented: PC1+ = Risk-On)", "Exploratory macro factor attribution & regime visualization"),
+        ("Rolling_PCA_Dynamics", f"{len(dyn_df):,} Days x {len(dyn_df.columns)} Metrics", "Strictly causal trailing 252d & 63d Rolling PCA: PC1-PC5 var %, Absorption Ratios, causal AR5 Z-score, Effective Rank, 21d PC1 drift, bellwether loadings, Stock-Bond coupling, Systemic Regime", "Zero-lookahead systemic risk features safe for live ML / risk-off triggers"),
+        ("Rolling_PCA_Loadings_Snapshots", "Annual + Stress Peaks", f"Annual regime averages (2009-2026), year-end & latest PC1 loadings for all {len(cols)} assets (with stability stats), top 12 historical systemic stress peaks", "Track structural beta drift (e.g. Stock-Bond correlation flip in 2022+)"),
         ("Factor_Analysis_Results", "MLFA + Varimax + Promax", "KMO & Bartlett tests, MLFA fit indices (RMSR/RMSEA/TLI/CFI), per-asset KMO/communality/uniqueness, Varimax orthogonal loadings, Promax oblique pattern matrix & inter-factor correlations", "Identify clean interpretable economic factors with idiosyncratic variance separated"),
-        ("Factor_Scores_TimeSeries", "4,825 Days x m Factors", "Daily standardized Thomson Regression Factor Scores from Varimax MLFA", "Clean interpretable latent macro factor time series"),
-        ("Hierarchical_Clustering", "4 Linkages x k=2..12 + 35 Assets", "Linkage benchmark (Ward/Average/Complete/Single), Silhouette/CH/DB sweep, optimal leaf-ordered cluster assignments, HRP weights, cluster profiles, full 34-step dendrogram merge history", "Portfolio diversification (HRP), correlated feature pruning, regime-robust clustering"),
-        ("Correlation_and_Distance_Matrix", "35x35 Quasi-Diagonalized", "Full 35x35 Pearson correlation matrix & López de Prado metric distance matrix ordered by Optimal Leaf Ordering", "Visual block-diagonal heatmap inspection and external dendrogram/graph plotting"),
+        ("Factor_Scores_TimeSeries", f"{len(dates):,} Days x {fa_res['m']} Factors", "Daily standardized Thomson Regression Factor Scores from Varimax MLFA", "Clean interpretable latent macro factor time series"),
+        ("Hierarchical_Clustering", f"4 Linkages x k=2..12 + {len(cols)} Assets", f"Linkage benchmark (Ward/Average/Complete/Single), Silhouette/CH/DB sweep, optimal leaf-ordered cluster assignments, HRP weights, cluster profiles, full {len(cols)-1}-step dendrogram merge history", "Portfolio diversification (HRP), correlated feature pruning, regime-robust clustering"),
+        ("Correlation_and_Distance_Matrix", f"{len(cols)}x{len(cols)} Quasi-Diagonalized", f"Full {len(cols)}x{len(cols)} Pearson correlation matrix & López de Prado metric distance matrix ordered by Optimal Leaf Ordering", "Visual block-diagonal heatmap inspection and external dendrogram/graph plotting"),
     ]
     for tg in tab_guide:
         rows.append(list(tg))
@@ -1675,7 +1683,7 @@ def build_pca_overview_sheet(cols: list[str], pca_res: dict[str, Any]) -> list[l
     themes = pca_res["themes"]
 
     # SECTION 1: Scree & Eigenvalue Diagnostics
-    rows.append(["SECTION 1: PCA SCREE TABLE, HORN PARALLEL ANALYSIS & MARCHENKO-PASTUR RMT DIAGNOSTICS (ALL 35 COMPONENTS)"])
+    rows.append([f"SECTION 1: PCA SCREE TABLE, HORN PARALLEL ANALYSIS & MARCHENKO-PASTUR RMT DIAGNOSTICS (ALL {p} COMPONENTS)"])
     rows.append(
         [
             "Component",
@@ -1814,7 +1822,7 @@ def build_rolling_snapshots_sheet(cols: list[str], roll_res: dict[str, Any]) -> 
     for yr in years:
         yr_last_idx[yr] = int(dyn_df.index[dyn_df["_Year"] == yr][-1])
 
-    rows.append(["SECTION 2: YEAR-END & LATEST 252D ROLLING PC1 CORRELATION LOADINGS ACROSS ALL 35 ASSETS (BETA STABILITY AUDIT)"])
+    rows.append([f"SECTION 2: YEAR-END & LATEST 252D ROLLING PC1 CORRELATION LOADINGS ACROSS ALL {len(cols)} ASSETS (BETA STABILITY AUDIT)"])
     rows.append(
         ["Asset", "Asset_Class"]
         + [f"YE_{yr}" for yr in years]
@@ -1925,7 +1933,7 @@ def build_factor_analysis_sheet(cols: list[str], fa_res: dict[str, Any]) -> list
 
     rows.append([])
     # SECTION 3: Varimax Rotated Loadings + Per-Asset KMO / Communality / Uniqueness
-    rows.append(["SECTION 3: VARIMAX (ORTHOGONAL) ROTATED FACTOR LOADINGS, PER-ASSET KMO & COMMUNALITIES (35 ASSETS)"])
+    rows.append([f"SECTION 3: VARIMAX (ORTHOGONAL) ROTATED FACTOR LOADINGS, PER-ASSET KMO & COMMUNALITIES ({len(cols)} ASSETS)"])
     rows.append(
         ["Asset", "Asset_Class", "Asset_KMO", "Init_SMC", "Communality_h2", "Uniqueness_u2", "Complexity"]
         + [f"F{k + 1}" for k in range(m)]
@@ -1949,7 +1957,7 @@ def build_factor_analysis_sheet(cols: list[str], fa_res: dict[str, Any]) -> list
 
     rows.append([])
     # SECTION 4: Promax Oblique Pattern Matrix
-    rows.append(["SECTION 4: PROMAX (OBLIQUE, kappa=4) ROTATED FACTOR PATTERN MATRIX (35 ASSETS)"])
+    rows.append([f"SECTION 4: PROMAX (OBLIQUE, kappa=4) ROTATED FACTOR PATTERN MATRIX ({len(cols)} ASSETS)"])
     rows.append(["Asset", "Asset_Class"] + [f"F{k + 1}_Promax" for k in range(m)])
     for i, col in enumerate(cols):
         rows.append(
@@ -2098,7 +2106,7 @@ def build_clustering_sheet(cols: list[str], R: np.ndarray, hc_res: dict[str, Any
 
     rows.append([])
     # SECTION 4: Complete Dendrogram Merge History (34 steps)
-    rows.append(["SECTION 4: COMPLETE WARD DENDROGRAM AGGLOMERATIVE MERGE HISTORY (ALL 34 MERGE STEPS)"])
+    rows.append([f"SECTION 4: COMPLETE WARD DENDROGRAM AGGLOMERATIVE MERGE HISTORY (ALL {len(cols) - 1} MERGE STEPS)"])
     rows.append(
         [
             "Step",
@@ -2214,11 +2222,11 @@ def build_visual_dashboard_sheet(
     grid[1][0] = (
         f"10 Live Native Charts | Sample: {sc_df['Date'].iloc[0]} to {sc_df['Date'].iloc[-1]} "
         f"({len(cols)} Daily Assets) | Scroll right (Cols W-AM) for compact chart helper tables; "
-        f"scroll down (Row 105) for Dendrogram Leaf Index Key (1-35)."
+        f"scroll down (Row 105) for Dendrogram Leaf Index Key (1-{len(cols)})."
     )
 
-    # Dendrogram Leaf Index Reference Key directly below Chart 9 (Rows 105..141, Cols A..G)
-    grid[leaf_key_start][0] = "SECTION: WARD DENDROGRAM LEAF INDEX REFERENCE KEY (X-AXIS POSITIONS 1 TO 35)"
+    # Dendrogram Leaf Index Reference Key directly below Chart 9 (Rows 105.., Cols A..G)
+    grid[leaf_key_start][0] = f"SECTION: WARD DENDROGRAM LEAF INDEX REFERENCE KEY (X-AXIS POSITIONS 1 TO {len(cols)})"
     grid[leaf_key_start + 1][0:7] = [
         "Leaf_No",
         "Asset",
@@ -2297,6 +2305,7 @@ def build_visual_dashboard_sheet(
         grid[2 + k_i][35:39] = drow
 
     dash_meta = {
+        "n_assets": len(cols),
         "n_weekly_roll": len(w_dyn),
         "n_weekly_scores": len(s_idxs),
         "n_dendro_rows": len(dendro_rows),
@@ -2668,6 +2677,7 @@ def build_chart_specs(
         }
     )
 
+    n_assets = int(dash_meta.get("n_assets", 40))
     # Row 5 (Anchor Row 83): Ward Dendrogram & HRP Portfolio Weights
     charts.append(
         {
@@ -2676,9 +2686,9 @@ def build_chart_specs(
             "anchor_col": 0,
             "width": 660,
             "height": 400,
-            "title": f"9. Ward Hierarchical Clustering Dendrogram (Optimal Leaf Order 1–35; Cut k={hc_res['opt_k_ward']} at d={dash_meta['cut_height']:.2f})",
+            "title": f"9. Ward Hierarchical Clustering Dendrogram (Optimal Leaf Order 1–{n_assets}; Cut k={hc_res['opt_k_ward']} at d={dash_meta['cut_height']:.2f})",
             "chart_type": "LINE",
-            "x_title": "Optimal Leaf Order Index (1–35 — see Leaf Reference Key at Row 105 below)",
+            "x_title": f"Optimal Leaf Order Index (1–{n_assets} — see Leaf Reference Key at Row 105 below)",
             "y_left_title": "Ward Merge Distance",
             "interpolate_nulls": False,
             "domain": {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_dn, "sc": 35, "ec": 36},
@@ -2696,7 +2706,7 @@ def build_chart_specs(
             "anchor_col": 10,
             "width": 660,
             "height": 400,
-            "title": "10. Hierarchical Risk Parity (HRP) Portfolio Weights vs Equal Weight (All 35 Assets)",
+            "title": f"10. Hierarchical Risk Parity (HRP) Portfolio Weights vs Equal Weight (All {n_assets} Assets)",
             "chart_type": "COLUMN",
             "x_title": "Assets (Ordered by Ward Optimal Leaf Ordering)",
             "y_left_title": "Portfolio Weight (%)",

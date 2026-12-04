@@ -72,7 +72,7 @@ DEFAULT_DEST_ID = (os.environ.get("COMMODITY_PCA_SHEET_ID") or "").strip()
 # 1. COMMODITY UNIVERSE METADATA (4 PANELS)
 # =============================================================================
 
-# Panel 1 & 2: 11 Daily-Traded Commodities
+# Panel 1 & 2: 15 Daily-Traded Commodities
 # (level_col, ret_col, display_name, sector, slug)
 COMMODITY_SPECS: list[tuple[str, str, str, str, str]] = [
     ("Gold (USD/oz)", "ret1d_gold", "Gold", "Precious Metals", "gold"),
@@ -81,14 +81,18 @@ COMMODITY_SPECS: list[tuple[str, str, str, str, str]] = [
     ("Brent Crude (USD/bbl)", "ret1d_brent", "Brent Crude", "Energy (Crude)", "brent"),
     ("Copper (USD/lb)", "ret1d_copper", "Copper", "Industrial Metals", "copper"),
     ("Natural Gas (USD/MMBtu)", "ret1d_natgas", "Natural Gas", "Energy (Gas)", "natgas"),
+    ("RBOB Gasoline (USD/gal)", "ret1d_rbob", "RBOB Gasoline", "Energy (Refined)", "rbob"),
+    ("Heating Oil (USD/gal)", "ret1d_heating_oil", "Heating Oil", "Energy (Refined)", "heating_oil"),
     ("Wheat (USc/bu)", "ret1d_wheat", "Wheat", "Agriculture (Grains)", "wheat"),
     ("Corn (USc/bu)", "ret1d_corn", "Corn", "Agriculture (Grains)", "corn"),
     ("Soybeans (USc/bu)", "ret1d_soybeans", "Soybeans", "Agriculture (Grains)", "soybeans"),
+    ("Soybean Oil (USc/lb)", "ret1d_soyoil", "Soybean Oil", "Agriculture (Soy Complex)", "soyoil"),
+    ("Soybean Meal (USD/st)", "ret1d_soymeal", "Soybean Meal", "Agriculture (Soy Complex)", "soymeal"),
     ("Coffee (USc/lb)", "ret1d_coffee", "Coffee", "Agriculture (Softs)", "coffee"),
     ("Sugar (USc/lb)", "ret1d_sugar", "Sugar", "Agriculture (Softs)", "sugar"),
 ]
 
-# Panel 3 & 4: 9 Pure Commodity-to-Commodity Price Ratios
+# Panel 3 & 4: 13 Pure Commodity-to-Commodity Price Ratios
 # (ratio_col, num_ret_col, den_ret_col, display_name, category, slug, orientation_sign)
 # orientation_sign > 0 means rising ratio = cyclical/reflationary risk-on; < 0 = safe-haven defensive
 RATIO_SPECS: list[tuple[str, str, str, str, str, str, float]] = [
@@ -97,9 +101,13 @@ RATIO_SPECS: list[tuple[str, str, str, str, str, str, float]] = [
     ("WTI_Gold_Ratio", "ret1d_wti", "ret1d_gold", "WTI / Gold", "Energy vs Safe-Haven", "wti_gold", 1.0),
     ("Brent_WTI_Ratio", "ret1d_brent", "ret1d_wti", "Brent / WTI", "Crude Benchmark Spread", "brent_wti", 0.0),
     ("WTI_NatGas_Ratio", "ret1d_wti", "ret1d_natgas", "WTI / NatGas", "Energy BTU Parity", "wti_natgas", 0.5),
+    ("RBOB_WTI_Ratio", "ret1d_rbob", "ret1d_wti", "RBOB / WTI", "Refining Crack RV", "rbob_wti", 0.5),
+    ("HeatingOil_WTI_Ratio", "ret1d_heating_oil", "ret1d_wti", "Heating Oil / WTI", "Refining Crack RV", "ho_wti", 0.5),
+    ("RBOB_HeatingOil_Ratio", "ret1d_rbob", "ret1d_heating_oil", "RBOB / Heating Oil", "Refined Fuel Seasonality", "rbob_ho", 0.0),
     ("Copper_WTI_Ratio", "ret1d_copper", "ret1d_wti", "Copper / WTI", "Industrial vs Fossil Cost", "copper_wti", 0.0),
     ("Soybeans_Corn_Ratio", "ret1d_soybeans", "ret1d_corn", "Soybeans / Corn", "US Planting Acreage RV", "soy_corn", 0.0),
     ("Wheat_Corn_Ratio", "ret1d_wheat", "ret1d_corn", "Wheat / Corn", "Food vs Feed Grain RV", "wheat_corn", 0.0),
+    ("SoyOil_SoyMeal_Ratio", "ret1d_soyoil", "ret1d_soymeal", "SoyOil / SoyMeal", "Soy Complex Biofuel vs Feed", "soyoil_soymeal", 0.0),
     ("Coffee_Sugar_Ratio", "ret1d_coffee", "ret1d_sugar", "Coffee / Sugar", "Softs Relative Supply", "coffee_sugar", 0.0),
 ]
 
@@ -319,14 +327,15 @@ def infer_commodity_theme(load_vec: np.ndarray, labels: list[str], categories: l
         return "Residual / Idiosyncratic"
 
     if panel_kind in ("levels", "returns"):
-        # Check broad-based commodity factor (6+ commodities loading with same sign >= 0.35)
+        # Check broad-based commodity factor (>= half of commodities loading with same sign >= 0.35)
         n_pos = int(np.sum(load_vec >= 0.35))
         n_neg = int(np.sum(load_vec <= -0.35))
-        if max(n_pos, n_neg) >= 6:
+        if max(n_pos, n_neg) >= max(6, len(labels) // 2):
             return "Broad Commodity Supercycle (Levels)" if panel_kind == "levels" else "Broad Commodity Risk-On / Reflation"
         has_energy = any("Energy" in c for c in top_cats[:3])
         has_precious = any("Precious" in c for c in top_cats[:3])
-        has_grains = any("Grains" in c for c in top_cats[:3])
+        has_soy = any("Soy Complex" in c for c in top_cats[:3])
+        has_grains = any("Grains" in c or "Soy Complex" in c for c in top_cats[:3])
         has_softs = any("Softs" in c for c in top_cats[:3])
         has_ind = any("Industrial" in c for c in top_cats[:3])
         if labels[order[0]] == "Natural Gas" and abs_l[order[0]] >= 0.65:
@@ -336,7 +345,9 @@ def infer_commodity_theme(load_vec: np.ndarray, labels: list[str], categories: l
         if has_energy and has_precious and (load_vec[order[0]] * load_vec[order[1]] < 0):
             return "Energy vs Precious Metals Rotation"
         if has_energy and not has_grains:
-            return "Crude Oil Energy Complex (WTI / Brent)"
+            return "Petroleum & Refined Energy Complex (WTI / Brent / RBOB / HO)"
+        if has_soy and not has_energy and not has_precious:
+            return "Agriculture Grains & Soy Complex (Soy / Oil / Meal / Corn)"
         if has_grains and not has_energy and not has_precious:
             return "Agriculture Grains (Corn / Wheat / Soy)"
         if has_softs and not has_grains and not has_energy:
@@ -349,6 +360,12 @@ def infer_commodity_theme(load_vec: np.ndarray, labels: list[str], categories: l
 
     # Ratios / Ratio Returns panels
     top_set = set(top_names[:3])
+    if {"RBOB / WTI", "Heating Oil / WTI"} & top_set:
+        return "Refining Crack Margin Axis (RBOB & Heating Oil / WTI)"
+    if "RBOB / Heating Oil" in top_names[:2]:
+        return "Refined Fuel Seasonality (RBOB / Heating Oil)"
+    if "SoyOil / SoyMeal" in top_names[:2]:
+        return "Soy Complex Crush Share (SoyOil / SoyMeal)"
     if {"Copper / Gold", "WTI / Gold"} & top_set and ("Gold / Silver" in top_set or "Copper / WTI" in top_set):
         return "Cyclical Commodities vs Gold (Reflation RV)"
     if {"WTI / Gold", "Copper / WTI", "WTI / NatGas"} & top_set and len({"WTI / Gold", "Copper / WTI", "WTI / NatGas"} & top_set) >= 2:
@@ -714,38 +731,44 @@ def run_commodity_sensitivities(
     rat_cols = [s[0] for s in RATIO_SPECS]
     rat_ret_cols = [f"ratio_ret1d_{s[5]}" for s in RATIO_SPECS]
 
+    n_comm = len(ret_cols)
+    n_rat = len(rat_cols)
+
     eval_case(
-        "A. Commodity Returns (11) — Winsorized (+/-5 sigma)",
+        f"A. Commodity Returns ({n_comm}) — Winsorized (+/-5 sigma)",
         ret_df[ret_cols],
         "Tests robustness to Natural Gas / Grains futures expiry-roll jumps & COVID oil outliers",
         winsor=True,
     )
     eval_case(
-        "B. Commodity Returns ex-NatGas (10 Core Macro Commodities)",
+        f"B. Commodity Returns ex-NatGas ({n_comm - 1} Core Macro Commodities)",
         ret_df[[c for c in ret_cols if c != "ret1d_natgas"]],
         "Removes idiosyncratic US Henry Hub Natural Gas weather/storage volatility",
     )
     eval_case(
-        "C. Commodity Returns (11) — Modern Post-2019 Regime (2019-2026)",
+        f"C. Commodity Returns ({n_comm}) — Modern Post-2019 Regime (2019-2026)",
         ret_df.loc[ret_df["Date"] >= "2019-01-01", ret_cols],
         "COVID shock + 2022 inflation surge + Middle East energy / gold supercycle regime",
     )
-    if "Brent_WTI_Spread" in cross_df.columns:
-        sub10 = cross_df[["Date"] + rat_cols + ["Brent_WTI_Spread"]].dropna()
+    add_spreads = [c for c in ("Brent_WTI_Spread", "Crack_321_Spread", "Soybean_Crush_Spread") if c in cross_df.columns]
+    if add_spreads:
+        sub_sp = cross_df[["Date"] + rat_cols + add_spreads].dropna()
         eval_case(
-            "D. Commodity Ratios + Brent-WTI Spread (10 Features)",
-            sub10[rat_cols + ["Brent_WTI_Spread"]],
-            "Tests sensitivity to adding additive Brent-WTI USD spread alongside Brent/WTI ratio",
+            f"D. Commodity Ratios + Additive Margin Spreads ({len(rat_cols) + len(add_spreads)} Features)",
+            sub_sp[rat_cols + add_spreads],
+            f"Tests sensitivity to adding additive USD spreads ({', '.join(add_spreads)}) alongside ratios",
         )
+    dep_ratio_rets = {"ratio_ret1d_copper_wti", "ratio_ret1d_rbob_ho"}
+    indep_rat_rets = [c for c in rat_ret_cols if c not in dep_ratio_rets]
     eval_case(
-        "E. Full-Rank Commodity Ratio Returns (8 Independent Ratios, ex-Copper/WTI)",
-        rat_ret_df[[c for c in rat_ret_cols if c != "ratio_ret1d_copper_wti"]],
-        "Removes exact algebraic identity ln(Copper/WTI) = ln(Copper/Gold) - ln(WTI/Gold) (rank 8/8)",
+        f"E. Full-Rank Commodity Ratio Returns ({len(indep_rat_rets)} Independent Ratios)",
+        rat_ret_df[indep_rat_rets],
+        f"Removes exact log-return identities ln(Copper/WTI) & ln(RBOB/HO) (exact full rank {len(indep_rat_rets)}/{len(indep_rat_rets)})",
     )
     eval_case(
-        "F. Commodity Ratio Returns (9) — Winsorized (+/-5 sigma)",
+        f"F. Commodity Ratio Returns ({n_rat}) — Winsorized (+/-5 sigma)",
         rat_ret_df[rat_ret_cols],
-        "Controls for extreme Brent/WTI & WTI/Gold spread shock days around 2020 oil collapse",
+        "Controls for extreme Brent/WTI, crack & WTI/Gold spread shock days around 2020 oil collapse",
         winsor=True,
     )
     return out
@@ -769,15 +792,17 @@ def build_executive_summary(
 
     rows.append(["SECTION 1: AGENT 4 COMMODITY PCA — RUN METADATA & FOUR-PANEL ARCHITECTURE"])
     rows.append(["Metric", "Value", "Details / Methodology", "Status"])
+    n_comm = len(COMMODITY_SPECS)
+    n_rat = len(RATIO_SPECS)
     meta_items = [
         ("Agent Role", "Agent 4: Commodity PCA & Systemic Regime Pipeline", "Runs 4 separate PCA models (Levels, Returns, Price Ratios, Ratio Returns) + Strictly Causal Rolling PCA Regimes", "Active"),
-        ("Source Google Sheet ID (Agent 2)", source_id, "Tabs: Preprocessed_Data, Cross_Asset_Ratios, ML_Ready_Dataset (11 commodities & 9 pure ratios)", "Verified"),
+        ("Source Google Sheet ID (Agent 2)", source_id, f"Tabs: Preprocessed_Data, Cross_Asset_Ratios, ML_Ready_Dataset ({n_comm} commodities & {n_rat} pure ratios)", "Verified"),
         ("Destination Google Sheet ID (Agent 4)", dest_id, "4. Data Exploration - Commodity PCA (10 tabs incl. Visual_Dashboard, color scales & 12 charts)", "Published"),
-        ("Commodity Universe (Panels 1 & 2)", "11 Daily-Traded Commodities", "Precious (Gold, Silver), Energy (WTI, Brent, NatGas), Industrial (Copper), Grains (Wheat, Corn, Soybeans), Softs (Coffee, Sugar)", "Clean"),
-        ("Commodity Ratio Universe (Panels 3 & 4)", "9 Pure Commodity-to-Commodity Ratios", "Gold/Silver, Copper/Gold, WTI/Gold, Brent/WTI, WTI/NatGas, Copper/WTI, Soybeans/Corn, Wheat/Corn, Coffee/Sugar", "Clean"),
+        ("Commodity Universe (Panels 1 & 2)", f"{n_comm} Daily-Traded Commodities", "Precious (Gold, Silver), Energy (WTI, Brent, NatGas, RBOB Gasoline, Heating Oil), Industrial (Copper), Grains & Soy Complex (Wheat, Corn, Soybeans, Soybean Oil, Soybean Meal), Softs (Coffee, Sugar)", "Clean"),
+        ("Commodity Ratio Universe (Panels 3 & 4)", f"{n_rat} Pure Commodity-to-Commodity Ratios", "Gold/Silver, Copper/Gold, WTI/Gold, Brent/WTI, WTI/NatGas, RBOB/WTI, Heating Oil/WTI, RBOB/Heating Oil, Copper/WTI, Soybeans/Corn, Wheat/Corn, SoyOil/SoyMeal, Coffee/Sugar", "Clean"),
         ("Primary Systemic Regime Benchmark", "Panel 2: Commodity Returns (252d & 63d Causal Rolling PCA)", f"Latest ({latest_ret['Date']}): {latest_ret['Commodity_Systemic_Regime']} | AR3={latest_ret['Absorption_Ratio_Top3']:.2f}% (Z252={latest_ret['AR3_Causal_Z252']:+.2f}) | Fast63d AR3={latest_ret['Fast63d_AR3']:.2f}%", "Causal"),
         ("Historical Peak Commodity Coupling", f"{peak0.get('Date', '')}: AR3={peak0.get('AR3_252d', 0):.2f}% (PC1={peak0.get('PC1_Var_252d', 0):.2f}%)", "Non-overlapping 252d causal Absorption Ratio peak across ~19-year commodity history", "Audited"),
-        ("Methodological Caveats", "Level Non-Stationarity & Ratio Algebraic Identity", "Panel 1/3 (Levels/Ratios) capture long-term secular trends (non-stationary); Panel 2/4 capture stationary daily risk. In Panel 4, ln(Copper/WTI)=ln(Copper/Gold)-ln(WTI/Gold) => exact rank 8/9 (Sensitivity E).", "Documented"),
+        ("Methodological Caveats", "Level Non-Stationarity & Ratio Algebraic Identities", f"Panel 1/3 (Levels/Ratios) capture long-term secular trends (non-stationary); Panel 2/4 capture stationary daily risk. In Panel 4, ln(Copper/WTI) and ln(RBOB/HO) are exact linear combinations => rank {n_rat - 2}/{n_rat} (Sensitivity E).", "Documented"),
     ]
     for it in meta_items:
         rows.append(list(it))
@@ -863,14 +888,14 @@ def build_executive_summary(
     tab_guide = [
         ("Executive_Summary", "4-Panel Overview", "Metadata, 4-panel PCA & latest regime comparison, 6 robustness sensitivities, tab dictionary", "Start here for high-level comparison across Levels, Returns, Ratios & Ratio Returns"),
         ("Visual_Dashboard", "12 Native Charts", "Scree plots (4 panels), 4-panel variance bar chart, Rolling AR3 & Fragility Z-score, Returns & Level Prices PC1 loadings (WTI/Gold/Copper/Corn), cross-panel AR3, Cumulative Returns PC1-PC3, Level Prices Lvl_PC1-Lvl_PC3 scores, Level vs Return PC1 profile", "Executive visual gallery of all 4 commodity PCA models & systemic regime"),
-        ("PCA1_Level_Prices", "11 Commodities (Levels)", "Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, 11x11 Level Correlation Matrix", "Secular inflation supercycle & long-term price cointegration structure"),
-        ("PCA2_Commodity_Returns", "11 Commodities (Returns)", "Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, 11x11 Return Correlation Matrix", "Primary stationary daily commodity risk drivers & eigenportfolios"),
-        ("PCA3_Price_Ratios", "9 Ratios (Levels)", "Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, 9x9 Ratio Level Correlation Matrix", "Structural cross-commodity relative valuation regimes"),
-        ("PCA4_Ratio_Returns", "9 Ratios (1d Log Ret)", "Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, 9x9 Ratio Return Correlation Matrix", "Stationary daily spread-rotation & relative-value shock factors"),
+        ("PCA1_Level_Prices", f"{n_comm} Commodities (Levels)", f"Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, {n_comm}x{n_comm} Level Correlation Matrix", "Secular inflation supercycle & long-term price cointegration structure"),
+        ("PCA2_Commodity_Returns", f"{n_comm} Commodities (Returns)", f"Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, {n_comm}x{n_comm} Return Correlation Matrix", "Primary stationary daily commodity risk drivers & eigenportfolios"),
+        ("PCA3_Price_Ratios", f"{n_rat} Ratios (Levels)", f"Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, {n_rat}x{n_rat} Ratio Level Correlation Matrix", "Structural cross-commodity relative valuation regimes"),
+        ("PCA4_Ratio_Returns", f"{n_rat} Ratios (1d Log Ret)", f"Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, {n_rat}x{n_rat} Ratio Return Correlation Matrix", "Stationary daily spread-rotation & relative-value shock factors"),
         ("PCA_Scores_Levels_Returns", "~5,030 Days x 10 PCs", "Daily standardized PC1-PC5 scores for Commodity Level Prices and Commodity Returns", "Time-series factor attribution & trend/momentum visualization"),
         ("PCA_Scores_Ratios", "~5,030 Days x 10 PCs", "Daily standardized PC1-PC5 scores for Commodity Price Ratios and Ratio Returns", "Relative-value factor momentum & cross-sector rotation tracking"),
-        ("Commodity_Systemic_Regime", "~4,780 Days x 35 Metrics", "Strictly causal 252d & 63d Rolling PCA for Commodity Returns + side-by-side Ratio Returns & Levels regimes + all 11 PC1 loadings + Energy/Metals/Ag coupling", "Zero-lookahead commodity risk-regime monitor safe for live allocation / ML"),
-        ("Regime_Snapshots_and_Peaks", "Annual + Beta Audits + Peaks", "Annual regime table (2008-2026), Year-end & latest PC1 loading heatmaps (11 Returns & 9 Ratio Returns), Top 12 historical commodity coupling peaks", "Track secular beta rotation (e.g., Gold vs WTI/Copper coupling flips)"),
+        ("Commodity_Systemic_Regime", f"~4,780 Days x {24 + n_comm} Metrics", f"Strictly causal 252d & 63d Rolling PCA for Commodity Returns + side-by-side Ratio Returns & Levels regimes + all {n_comm} PC1 loadings + Energy/Metals/Ag coupling", "Zero-lookahead commodity risk-regime monitor safe for live allocation / ML"),
+        ("Regime_Snapshots_and_Peaks", "Annual + Beta Audits + Peaks", f"Annual regime table (2008-2026), Year-end & latest PC1 loading heatmaps ({n_comm} Returns & {n_rat} Ratio Returns), Top 12 historical commodity coupling peaks", "Track secular beta rotation (e.g., Gold vs WTI/Copper coupling flips)"),
     ]
     for tg in tab_guide:
         rows.append(list(tg))
@@ -1230,16 +1255,19 @@ def build_visual_dashboard_sheet(
         s_idxs.append(len(sc_m) - 1)
     w_sc = sc_m.iloc[s_idxs].reset_index(drop=True)
 
+    n_comm = len(COMMODITY_SPECS)
+    n_rat = len(RATIO_SPECS)
+
     # 4-panel variance summary table (4 rows)
     panel_comp_rows = [
         ["Panel", "PC1_Var_Pct", "AR3_Pct", "AR5_Pct"],
-        ["1. Level Prices (11)", fmt_num(panels["levels"]["pca"]["ar1"], 2), fmt_num(panels["levels"]["pca"]["ar3"], 2), fmt_num(panels["levels"]["pca"]["ar5"], 2)],
-        ["2. Returns (11)", fmt_num(panels["returns"]["pca"]["ar1"], 2), fmt_num(panels["returns"]["pca"]["ar3"], 2), fmt_num(panels["returns"]["pca"]["ar5"], 2)],
-        ["3. Price Ratios (9)", fmt_num(panels["ratios"]["pca"]["ar1"], 2), fmt_num(panels["ratios"]["pca"]["ar3"], 2), fmt_num(panels["ratios"]["pca"]["ar5"], 2)],
-        ["4. Ratio Returns (9)", fmt_num(panels["ratio_returns"]["pca"]["ar1"], 2), fmt_num(panels["ratio_returns"]["pca"]["ar3"], 2), fmt_num(panels["ratio_returns"]["pca"]["ar5"], 2)],
+        [f"1. Level Prices ({n_comm})", fmt_num(panels["levels"]["pca"]["ar1"], 2), fmt_num(panels["levels"]["pca"]["ar3"], 2), fmt_num(panels["levels"]["pca"]["ar5"], 2)],
+        [f"2. Returns ({n_comm})", fmt_num(panels["returns"]["pca"]["ar1"], 2), fmt_num(panels["returns"]["pca"]["ar3"], 2), fmt_num(panels["returns"]["pca"]["ar5"], 2)],
+        [f"3. Price Ratios ({n_rat})", fmt_num(panels["ratios"]["pca"]["ar1"], 2), fmt_num(panels["ratios"]["pca"]["ar3"], 2), fmt_num(panels["ratios"]["pca"]["ar5"], 2)],
+        [f"4. Ratio Returns ({n_rat})", fmt_num(panels["ratio_returns"]["pca"]["ar1"], 2), fmt_num(panels["ratio_returns"]["pca"]["ar3"], 2), fmt_num(panels["ratio_returns"]["pca"]["ar5"], 2)],
     ]
 
-    # PC1 Loading comparison: Levels vs Returns across 11 commodities (11 rows)
+    # PC1 Loading comparison: Levels vs Returns across all commodities
     lvl_load1 = panels["levels"]["pca"]["loadings"][:, 0]
     ret_load1 = panels["returns"]["pca"]["loadings"][:, 0]
     load_comp_rows = [["Commodity", "Levels_PC1_Load", "Returns_PC1_Load"]]
@@ -1255,7 +1283,7 @@ def build_visual_dashboard_sheet(
     grid[1][0] = (
         f"Latest ({latest_r['Date']}): Commodity Regime = {latest_r['Commodity_Systemic_Regime']} | "
         f"Returns 252d AR3 = {latest_r['Absorption_Ratio_Top3']:.2f}% (Z = {latest_r['AR3_Causal_Z252']:+.2f}) | "
-        f"Fast63d AR3 = {latest_r['Fast63d_AR3']:.2f}% | EffRank = {latest_r['Effective_Rank_Entropy']:.2f} / 11"
+        f"Fast63d AR3 = {latest_r['Fast63d_AR3']:.2f}% | EffRank = {latest_r['Effective_Rank_Entropy']:.2f} / {n_comm}"
     )
 
     # Helper Block A (Cols 22..37): Weekly Rolling Systemic Regime + Returns & Levels PC1 Loadings
@@ -1340,6 +1368,8 @@ def build_visual_dashboard_sheet(
             grid[load_start + r_off][50 + c_off] = val
 
     dash_meta = {
+        "n_comm": n_comm,
+        "n_rat": n_rat,
         "n_weekly_roll": len(w_reg),
         "n_weekly_scores": len(w_sc),
         "panel_comp_start": 1,
@@ -1409,11 +1439,13 @@ def build_color_scale_specs(tab_rows_map: dict[str, list[list[str]]]) -> list[di
         )
 
     # All 4 PCA tabs: Scree Eigenvalue, Loadings, R2, Eigenvectors, % Contrib, Correlation Matrix
+    n_comm = len(COMMODITY_SPECS)
+    n_rat = len(RATIO_SPECS)
     for tab_name, p_dim in [
-        ("PCA1_Level_Prices", 11),
-        ("PCA2_Commodity_Returns", 11),
-        ("PCA3_Price_Ratios", 9),
-        ("PCA4_Ratio_Returns", 9),
+        ("PCA1_Level_Prices", n_comm),
+        ("PCA2_Commodity_Returns", n_comm),
+        ("PCA3_Price_Ratios", n_rat),
+        ("PCA4_Ratio_Returns", n_rat),
     ]:
         trows = tab_rows_map.get(tab_name, [])
         s1 = _find_row_index(trows, "SECTION 1:")
@@ -1479,8 +1511,12 @@ def build_color_scale_specs(tab_rows_map: dict[str, list[list[str]]]) -> list[di
 
 
 def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build 10 native Google Sheets charts in a 2-column x 5-row gallery on Visual_Dashboard."""
+    """Build 12 native Google Sheets charts in a 2-column x 6-row gallery on Visual_Dashboard."""
     charts: list[dict[str, Any]] = []
+    n_comm = int(dash_meta.get("n_comm", len(COMMODITY_SPECS)))
+    n_rat = int(dash_meta.get("n_rat", len(RATIO_SPECS)))
+    er_comm = 2 + n_comm
+    er_rat = 2 + n_rat
     n_wr = dash_meta["n_weekly_roll"]
     n_ws = dash_meta["n_weekly_scores"]
     pc_sr, pc_er = dash_meta["panel_comp_start"], dash_meta["panel_comp_end"]
@@ -1496,13 +1532,13 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "height": 380,
             "title": "1. Commodity Returns PCA Scree Plot — Eigenvalues vs Horn PA (95th) & MP Bound",
             "chart_type": "COMBO",
-            "x_title": "Principal Component (PC1–PC11)",
+            "x_title": f"Principal Component (PC1–PC{n_comm})",
             "y_left_title": "Eigenvalue",
-            "domain": {"tab": "PCA2_Commodity_Returns", "sr": 1, "er": 13, "sc": 0, "ec": 1},
+            "domain": {"tab": "PCA2_Commodity_Returns", "sr": 1, "er": er_comm, "sc": 0, "ec": 1},
             "series": [
-                {"tab": "PCA2_Commodity_Returns", "sr": 1, "er": 13, "sc": 1, "ec": 2, "type": "COLUMN", "axis": "LEFT_AXIS", "color": "#1F4E78"},
-                {"tab": "PCA2_Commodity_Returns", "sr": 1, "er": 13, "sc": 5, "ec": 6, "type": "LINE", "axis": "LEFT_AXIS", "color": "#E67C73", "line_width": 2},
-                {"tab": "PCA2_Commodity_Returns", "sr": 1, "er": 13, "sc": 7, "ec": 8, "type": "LINE", "axis": "LEFT_AXIS", "color": "#F4B400", "line_width": 2},
+                {"tab": "PCA2_Commodity_Returns", "sr": 1, "er": er_comm, "sc": 1, "ec": 2, "type": "COLUMN", "axis": "LEFT_AXIS", "color": "#1F4E78"},
+                {"tab": "PCA2_Commodity_Returns", "sr": 1, "er": er_comm, "sc": 5, "ec": 6, "type": "LINE", "axis": "LEFT_AXIS", "color": "#E67C73", "line_width": 2},
+                {"tab": "PCA2_Commodity_Returns", "sr": 1, "er": er_comm, "sc": 7, "ec": 8, "type": "LINE", "axis": "LEFT_AXIS", "color": "#F4B400", "line_width": 2},
             ],
         }
     )
@@ -1515,13 +1551,13 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "height": 380,
             "title": "2. Commodity Level Prices PCA Scree Plot — Eigenvalues vs Horn PA (95th) & MP Bound",
             "chart_type": "COMBO",
-            "x_title": "Principal Component (PC1–PC11)",
+            "x_title": f"Principal Component (PC1–PC{n_comm})",
             "y_left_title": "Eigenvalue",
-            "domain": {"tab": "PCA1_Level_Prices", "sr": 1, "er": 13, "sc": 0, "ec": 1},
+            "domain": {"tab": "PCA1_Level_Prices", "sr": 1, "er": er_comm, "sc": 0, "ec": 1},
             "series": [
-                {"tab": "PCA1_Level_Prices", "sr": 1, "er": 13, "sc": 1, "ec": 2, "type": "COLUMN", "axis": "LEFT_AXIS", "color": "#2E75B6"},
-                {"tab": "PCA1_Level_Prices", "sr": 1, "er": 13, "sc": 5, "ec": 6, "type": "LINE", "axis": "LEFT_AXIS", "color": "#E67C73", "line_width": 2},
-                {"tab": "PCA1_Level_Prices", "sr": 1, "er": 13, "sc": 7, "ec": 8, "type": "LINE", "axis": "LEFT_AXIS", "color": "#F4B400", "line_width": 2},
+                {"tab": "PCA1_Level_Prices", "sr": 1, "er": er_comm, "sc": 1, "ec": 2, "type": "COLUMN", "axis": "LEFT_AXIS", "color": "#2E75B6"},
+                {"tab": "PCA1_Level_Prices", "sr": 1, "er": er_comm, "sc": 5, "ec": 6, "type": "LINE", "axis": "LEFT_AXIS", "color": "#E67C73", "line_width": 2},
+                {"tab": "PCA1_Level_Prices", "sr": 1, "er": er_comm, "sc": 7, "ec": 8, "type": "LINE", "axis": "LEFT_AXIS", "color": "#F4B400", "line_width": 2},
             ],
         }
     )
@@ -1536,13 +1572,13 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "height": 380,
             "title": "3. Commodity Ratio Returns PCA Scree Plot — Eigenvalues vs Horn PA (95th) & MP Bound",
             "chart_type": "COMBO",
-            "x_title": "Principal Component (PC1–PC9)",
+            "x_title": f"Principal Component (PC1–PC{n_rat})",
             "y_left_title": "Eigenvalue",
-            "domain": {"tab": "PCA4_Ratio_Returns", "sr": 1, "er": 11, "sc": 0, "ec": 1},
+            "domain": {"tab": "PCA4_Ratio_Returns", "sr": 1, "er": er_rat, "sc": 0, "ec": 1},
             "series": [
-                {"tab": "PCA4_Ratio_Returns", "sr": 1, "er": 11, "sc": 1, "ec": 2, "type": "COLUMN", "axis": "LEFT_AXIS", "color": "#38761D"},
-                {"tab": "PCA4_Ratio_Returns", "sr": 1, "er": 11, "sc": 5, "ec": 6, "type": "LINE", "axis": "LEFT_AXIS", "color": "#E67C73", "line_width": 2},
-                {"tab": "PCA4_Ratio_Returns", "sr": 1, "er": 11, "sc": 7, "ec": 8, "type": "LINE", "axis": "LEFT_AXIS", "color": "#F4B400", "line_width": 2},
+                {"tab": "PCA4_Ratio_Returns", "sr": 1, "er": er_rat, "sc": 1, "ec": 2, "type": "COLUMN", "axis": "LEFT_AXIS", "color": "#38761D"},
+                {"tab": "PCA4_Ratio_Returns", "sr": 1, "er": er_rat, "sc": 5, "ec": 6, "type": "LINE", "axis": "LEFT_AXIS", "color": "#E67C73", "line_width": 2},
+                {"tab": "PCA4_Ratio_Returns", "sr": 1, "er": er_rat, "sc": 7, "ec": 8, "type": "LINE", "axis": "LEFT_AXIS", "color": "#F4B400", "line_width": 2},
             ],
         }
     )
@@ -1593,11 +1629,11 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "anchor_col": 10,
             "width": 660,
             "height": 380,
-            "title": "6. Causal Commodity Fragility — 252d AR3 Z-Score vs Effective Rank (Independent Bets / 11)",
+            "title": f"6. Causal Commodity Fragility — 252d AR3 Z-Score vs Effective Rank (Independent Bets / {n_comm})",
             "chart_type": "LINE",
             "x_title": "Date",
             "y_left_title": "AR3 Causal Z-Score",
-            "y_right_title": "Effective Rank (out of 11)",
+            "y_right_title": f"Effective Rank (out of {n_comm})",
             "domain": {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_wr, "sc": 22, "ec": 23},
             "series": [
                 {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_wr, "sc": 26, "ec": 27, "axis": "LEFT_AXIS", "color": "#D93025", "line_width": 2},
@@ -1674,7 +1710,7 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "anchor_col": 10,
             "width": 660,
             "height": 380,
-            "title": "10. PC1 Loading Profile — Commodity Level Prices vs Commodity Returns (All 11 Commodities)",
+            "title": f"10. PC1 Loading Profile — Commodity Level Prices vs Commodity Returns (All {n_comm} Commodities)",
             "chart_type": "COLUMN",
             "x_title": "Commodity",
             "y_left_title": "PC1 Correlation Loading",

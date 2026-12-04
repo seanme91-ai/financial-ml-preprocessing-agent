@@ -3,10 +3,14 @@ Daily Financial Market Data Fetcher & Google Sheet Appender (Agent 1).
 
 Fetches strict settled closing prices, yields, and central bank policy rates
 for the previous completed trading day (Monday-Friday, zero intraday leakage)
-across all 44 global multi-asset series from official/free feeds (Yahoo Finance,
+across all 49 global multi-asset series from official/free feeds (Yahoo Finance,
 US Treasury, NY Fed, ECB, BIS, HKMA, CFETS/PBOC, ChinaBond, MAS) and appends a
 single daily row (stamped with that trading date, with chronological/duplicate
 guard) to the 'Financial Data Updates' source Google Sheet.
+
+Automatically detects if newly configured Yahoo Finance series are missing from
+the source Google Sheet header row, downloads their full historical closes, and
+backfills the expanded columns in-place before appending the latest daily row.
 
 Scheduled Tue-Sat at 09:00 Asia/Singapore (01:00 UTC), after Mon-Fri US markets settle.
 
@@ -59,7 +63,7 @@ def load_dotenv(env_path: Path) -> None:
 
 load_dotenv(BASE_DIR / ".env")
 
-# Yahoo Finance mapping for 31 market assets (plus ^TNX/^TYX as yield fallbacks)
+# Yahoo Finance mapping for 36 market assets (plus ^TNX/^TYX as yield fallbacks)
 YF_TICKER_MAP: dict[str, str] = {
     "S&P 500": "^GSPC",
     "Dow Jones": "^DJI",
@@ -81,9 +85,13 @@ YF_TICKER_MAP: dict[str, str] = {
     "Brent Crude (USD/bbl)": "BZ=F",
     "Copper (USD/lb)": "HG=F",
     "Natural Gas (USD/MMBtu)": "NG=F",
+    "RBOB Gasoline (USD/gal)": "RB=F",
+    "Heating Oil (USD/gal)": "HO=F",
     "Wheat (USc/bu)": "ZW=F",
     "Corn (USc/bu)": "ZC=F",
     "Soybeans (USc/bu)": "ZS=F",
+    "Soybean Oil (USc/lb)": "ZL=F",
+    "Soybean Meal (USD/st)": "ZM=F",
     "Coffee (USc/lb)": "KC=F",
     "Sugar (USc/lb)": "SB=F",
     "DXY": "DX-Y.NYB",
@@ -92,15 +100,28 @@ YF_TICKER_MAP: dict[str, str] = {
     "GBP/USD": "GBPUSD=X",
     "USD/CNY": "CNY=X",
     "USD/SGD": "SGD=X",
+    "USD/MYR": "MYR=X",
+}
+
+# Preferred insertion anchor (insert new column immediately after anchor if missing from Sheet1)
+NEW_COL_ANCHORS: dict[str, str] = {
+    "RBOB Gasoline (USD/gal)": "Natural Gas (USD/MMBtu)",
+    "Heating Oil (USD/gal)": "RBOB Gasoline (USD/gal)",
+    "Soybean Oil (USc/lb)": "Soybeans (USc/bu)",
+    "Soybean Meal (USD/st)": "Soybean Oil (USc/lb)",
+    "USD/MYR": "USD/SGD",
 }
 
 DECIMALS_MAP: dict[str, int] = {
     "Copper (USD/lb)": 4,
     "Natural Gas (USD/MMBtu)": 3,
+    "RBOB Gasoline (USD/gal)": 4,
+    "Heating Oil (USD/gal)": 4,
     "EUR/USD": 4,
     "GBP/USD": 4,
     "USD/CNY": 4,
     "USD/SGD": 4,
+    "USD/MYR": 4,
 }
 
 
@@ -389,12 +410,12 @@ def fetch_cnbc_us_yields_fallback() -> dict[str, float]:
 
 
 def fetch_all_market_data(target_date: date) -> tuple[dict[str, float], list[str], str]:
-    """Fetch strict settled closes on or before target_date for all 44 financial series in parallel."""
+    """Fetch strict settled closes on or before target_date for all 49 financial series in parallel."""
     values: dict[str, float] = {}
     warnings: list[str] = []
     fed_note = ""
 
-    # 1. Yahoo Finance batch (31 market assets + ^TNX/^TYX fallbacks)
+    # 1. Yahoo Finance batch (36 market assets + ^TNX/^TYX fallbacks)
     yf_vals, yf_dates = fetch_yfinance_all(target_date)
     for col in YF_TICKER_MAP:
         if col in yf_vals:
@@ -603,6 +624,185 @@ def build_daily_row(
     return out_row, carried
 
 
+def compute_expanded_headers(existing_headers: list[str], missing_cols: list[str]) -> list[str]:
+    """Insert missing columns after their preferred anchors (or before Notes) while preserving order."""
+    new_headers = list(existing_headers)
+    for col in missing_cols:
+        if col in new_headers:
+            continue
+        anchor = NEW_COL_ANCHORS.get(col, "")
+        if anchor and anchor in new_headers:
+            idx = new_headers.index(anchor) + 1
+            new_headers.insert(idx, col)
+        elif "Notes" in new_headers:
+            idx = new_headers.index("Notes")
+            new_headers.insert(idx, col)
+        else:
+            new_headers.append(col)
+    return new_headers
+
+
+def fetch_yfinance_history(cols: list[str], start_str: str, end_str: str) -> dict[str, dict[str, float]]:
+    """Download historical daily settled closes for newly added Yahoo Finance columns."""
+    tickers = [YF_TICKER_MAP[c] for c in cols]
+    df = yf.download(tickers, start=start_str, end=end_str, interval="1d", progress=False, auto_adjust=False)
+    closes = df["Close"] if "Close" in df else df
+    history: dict[str, dict[str, float]] = {c: {} for c in cols}
+    for col in cols:
+        tkr = YF_TICKER_MAP[col]
+        try:
+            ser = closes[tkr] if len(tickers) > 1 else closes
+            if hasattr(ser, "columns"):
+                ser = ser.iloc[:, 0]
+            ser = ser.dropna()
+            for idx_dt, val in ser.items():
+                fv = safe_float(val)
+                if fv is not None:
+                    history[col][idx_dt.strftime("%Y-%m-%d")] = fv
+        except Exception as exc:
+            print(f"  [WARN] Historical fetch failed for {col} ({tkr}): {exc}", flush=True)
+    return history
+
+
+def _cast_cell_for_sheet(val: Any, col_idx: int, is_header: bool, notes_idx: int) -> Any:
+    if is_header or col_idx == 0 or col_idx == notes_idx:
+        return "" if val is None else str(val)
+    s = "" if val is None else str(val).strip()
+    if s == "":
+        return ""
+    try:
+        fv = float(s)
+        if not math.isfinite(fv):
+            return ""
+        return int(fv) if fv.is_integer() and "." not in s else fv
+    except ValueError:
+        return s
+
+
+def ensure_sheet_columns_backfilled(
+    backend: str,
+    source_id: str,
+    sheet_name: str,
+    headers: list[str],
+    tail_rows: list[list[str]],
+    dry_run: bool,
+) -> tuple[list[str], list[list[str]]]:
+    """If configured Yahoo Finance columns are missing from Sheet1, backfill their full history in-place."""
+    missing = [c for c in YF_TICKER_MAP if c not in headers]
+    if not missing:
+        return headers, tail_rows
+
+    print(f"  [MIGRATE] Detected {len(missing)} new column(s) missing from {sheet_name}: {missing}", flush=True)
+    new_headers = compute_expanded_headers(headers, missing)
+    if dry_run or backend != "webapp":
+        # Update headers/tail in memory for dry-run preview without modifying sheet
+        old_idx = {h: i for i, h in enumerate(headers)}
+        expanded_tail = [
+            [r[old_idx[h]] if (h in old_idx and old_idx[h] < len(r)) else "" for h in new_headers]
+            for r in tail_rows
+        ]
+        if not dry_run and backend != "webapp":
+            print(f"  [WARN] Automatic column backfill is only supported on backend=webapp (current: {backend}).")
+        return new_headers, expanded_tail
+
+    # 1. Fetch all existing rows from source sheet via Apps Script
+    all_rows: list[list[str]] = []
+    start_row = 1
+    chunk_rows = 1500
+    while True:
+        resp = call_apps_script(
+            {
+                "action": "fetch",
+                "source_id": source_id,
+                "sheet_name": sheet_name,
+                "start_row": start_row,
+                "num_rows": chunk_rows,
+            }
+        )
+        batch = resp.get("rows", [])
+        if not batch:
+            break
+        all_rows.extend(batch)
+        total_rows = int(resp.get("total_rows", len(all_rows)))
+        print(f"    fetched existing rows {start_row}..{start_row + len(batch) - 1} / {total_rows}", flush=True)
+        if start_row + len(batch) - 1 >= total_rows or len(batch) < chunk_rows:
+            break
+        start_row += len(batch)
+
+    if len(all_rows) < 2:
+        return new_headers, tail_rows
+
+    orig_headers = all_rows[0]
+    data_rows = all_rows[1:]
+    valid_dates = [str(r[0]).strip() for r in data_rows if r and str(r[0]).strip()]
+    min_dt = date.fromisoformat(min(valid_dates)) - timedelta(days=10)
+    max_dt = date.fromisoformat(max(valid_dates)) + timedelta(days=2)
+
+    print(f"  [MIGRATE] Downloading full historical closes for {missing} ({min_dt} .. {max_dt})...", flush=True)
+    hist = fetch_yfinance_history(missing, min_dt.isoformat(), max_dt.isoformat())
+    for c in missing:
+        print(f"    {c:26s}: {len(hist[c]):5d} historical closes", flush=True)
+
+    # 2. Rebuild aligned rows with newly backfilled columns
+    old_idx = {h: i for i, h in enumerate(orig_headers)}
+    notes_idx = new_headers.index("Notes") if "Notes" in new_headers else -1
+    rebuilt: list[list[Any]] = [new_headers]
+    for r in data_rows:
+        dt_str = str(r[0]).strip() if r else ""
+        new_r: list[Any] = []
+        for c_i, h in enumerate(new_headers):
+            if h in old_idx:
+                raw_v = r[old_idx[h]] if old_idx[h] < len(r) else ""
+                new_r.append(_cast_cell_for_sheet(raw_v, c_i, False, notes_idx))
+            else:
+                v = hist.get(h, {}).get(dt_str)
+                new_r.append(format_value(h, v) if v is not None else "")
+        rebuilt.append(new_r)
+
+    # 3. Write expanded sheet back cleanly via Apps Script
+    n_rows = len(rebuilt)
+    n_cols = len(new_headers)
+    print(f"  [MIGRATE] Writing expanded {sheet_name} ({n_rows} rows x {n_cols} cols) via Apps Script...", flush=True)
+    call_apps_script(
+        {
+            "action": "prepare_tab",
+            "dest_id": source_id,
+            "tab_name": sheet_name,
+            "rename_sheet1": False,
+            "rows": n_rows,
+            "cols": n_cols,
+        }
+    )
+    write_chunk_size = 1000
+    for st in range(0, n_rows, write_chunk_size):
+        ed = min(st + write_chunk_size, n_rows)
+        call_apps_script(
+            {
+                "action": "write_chunk",
+                "dest_id": source_id,
+                "tab_name": sheet_name,
+                "start_row": st + 1,
+                "values": rebuilt[st:ed],
+            }
+        )
+        print(f"    wrote rows {st + 1}..{ed} / {n_rows}", flush=True)
+
+    call_apps_script(
+        {
+            "action": "format_tab",
+            "dest_id": source_id,
+            "tab_name": sheet_name,
+            "n_cols": n_cols,
+            "freeze_col_a": True,
+            "section_rows": [],
+            "subheader_rows": [],
+        }
+    )
+    print(f"  [MIGRATE] Successfully expanded {sheet_name} to {n_cols} columns with full 20-year history!", flush=True)
+    new_tail = [[str(x) for x in r] for r in rebuilt[-5:]]
+    return new_headers, new_tail
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Daily Financial Market Data Updater (Agent 1)")
     parser.add_argument("--source-id", default=os.environ.get("SOURCE_SHEET_ID", ""), help="Source Google Sheet ID")
@@ -623,8 +823,21 @@ def main() -> None:
     backend = "local_csv" if (args.dry_run and resolve_backend(args.backend) == "local_csv") else resolve_backend(args.backend)
 
     print(f"[Agent 1] Settled previous-day close update for trading date {target_str} (today SGT: {today_sgt}) via backend={backend}")
-    headers, tail_rows = load_sheet_headers_and_tail(
-        backend, args.source_id, args.sheet_name, Path(args.fallback_csv)
+    try:
+        headers, tail_rows = load_sheet_headers_and_tail(
+            backend, args.source_id, args.sheet_name, Path(args.fallback_csv)
+        )
+    except Exception as exc:
+        if args.dry_run and backend != "local_csv" and Path(args.fallback_csv).exists():
+            print(f"  [WARN] Remote header load failed in --dry-run ({exc}); falling back to local_csv.")
+            backend = "local_csv"
+            headers, tail_rows = load_sheet_headers_and_tail(
+                backend, args.source_id, args.sheet_name, Path(args.fallback_csv)
+            )
+        else:
+            raise
+    headers, tail_rows = ensure_sheet_columns_backfilled(
+        backend, args.source_id, args.sheet_name, headers, tail_rows, args.dry_run
     )
     last_date = str(tail_rows[-1][0]).strip() if tail_rows and tail_rows[-1] else ""
     print(f"  Sheet columns: {len(headers)} | Latest recorded date: {last_date}")
