@@ -772,7 +772,7 @@ def build_executive_summary(
     meta_items = [
         ("Agent Role", "Agent 4: Commodity PCA & Systemic Regime Pipeline", "Runs 4 separate PCA models (Levels, Returns, Price Ratios, Ratio Returns) + Strictly Causal Rolling PCA Regimes", "Active"),
         ("Source Google Sheet ID (Agent 2)", source_id, "Tabs: Preprocessed_Data, Cross_Asset_Ratios, ML_Ready_Dataset (11 commodities & 9 pure ratios)", "Verified"),
-        ("Destination Google Sheet ID (Agent 4)", dest_id, "4. Data Exploration - Commodity PCA (10 tabs incl. Visual_Dashboard, color scales & 10 charts)", "Published"),
+        ("Destination Google Sheet ID (Agent 4)", dest_id, "4. Data Exploration - Commodity PCA (10 tabs incl. Visual_Dashboard, color scales & 12 charts)", "Published"),
         ("Commodity Universe (Panels 1 & 2)", "11 Daily-Traded Commodities", "Precious (Gold, Silver), Energy (WTI, Brent, NatGas), Industrial (Copper), Grains (Wheat, Corn, Soybeans), Softs (Coffee, Sugar)", "Clean"),
         ("Commodity Ratio Universe (Panels 3 & 4)", "9 Pure Commodity-to-Commodity Ratios", "Gold/Silver, Copper/Gold, WTI/Gold, Brent/WTI, WTI/NatGas, Copper/WTI, Soybeans/Corn, Wheat/Corn, Coffee/Sugar", "Clean"),
         ("Primary Systemic Regime Benchmark", "Panel 2: Commodity Returns (252d & 63d Causal Rolling PCA)", f"Latest ({latest_ret['Date']}): {latest_ret['Commodity_Systemic_Regime']} | AR3={latest_ret['Absorption_Ratio_Top3']:.2f}% (Z252={latest_ret['AR3_Causal_Z252']:+.2f}) | Fast63d AR3={latest_ret['Fast63d_AR3']:.2f}%", "Causal"),
@@ -862,7 +862,7 @@ def build_executive_summary(
     rows.append(["Tab_Name", "Granularity", "Primary Contents", "Recommended Usage"])
     tab_guide = [
         ("Executive_Summary", "4-Panel Overview", "Metadata, 4-panel PCA & latest regime comparison, 6 robustness sensitivities, tab dictionary", "Start here for high-level comparison across Levels, Returns, Ratios & Ratio Returns"),
-        ("Visual_Dashboard", "10 Native Charts", "Scree plots (4 panels), 4-panel variance bar chart, Rolling AR3 & Fragility Z-score, Cross-sector PC1 loadings, Cumulative PC1-PC3 trends, Level vs Return loading profile", "Executive visual gallery of all 4 commodity PCA models & systemic regime"),
+        ("Visual_Dashboard", "12 Native Charts", "Scree plots (4 panels), 4-panel variance bar chart, Rolling AR3 & Fragility Z-score, Returns & Level Prices PC1 loadings (WTI/Gold/Copper/Corn), cross-panel AR3, Cumulative Returns PC1-PC3, Level Prices Lvl_PC1-Lvl_PC3 scores, Level vs Return PC1 profile", "Executive visual gallery of all 4 commodity PCA models & systemic regime"),
         ("PCA1_Level_Prices", "11 Commodities (Levels)", "Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, 11x11 Level Correlation Matrix", "Secular inflation supercycle & long-term price cointegration structure"),
         ("PCA2_Commodity_Returns", "11 Commodities (Returns)", "Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, 11x11 Return Correlation Matrix", "Primary stationary daily commodity risk drivers & eigenportfolios"),
         ("PCA3_Price_Ratios", "9 Ratios (Levels)", "Scree + PA95/MP, Correlation Loadings heatmap, Eigenvectors, % Contributions, 9x9 Ratio Level Correlation Matrix", "Structural cross-commodity relative valuation regimes"),
@@ -1009,11 +1009,24 @@ def build_combined_regime_df(panels: dict[str, dict[str, Any]]) -> pd.DataFrame:
         }
     )
     lv = panels["levels"]["roll"]["dynamics_df"][
-        ["Date", "Absorption_Ratio_Top3", "AR3_Causal_Z252", "Commodity_Systemic_Regime"]
+        [
+            "Date",
+            "Absorption_Ratio_Top3",
+            "AR3_Causal_Z252",
+            "PC1_Load_WTI_Crude",
+            "PC1_Load_Gold",
+            "PC1_Load_Copper",
+            "PC1_Load_Corn",
+            "Commodity_Systemic_Regime",
+        ]
     ].rename(
         columns={
             "Absorption_Ratio_Top3": "Levels_AR3_252d",
             "AR3_Causal_Z252": "Levels_AR3_Z252",
+            "PC1_Load_WTI_Crude": "Lvl_PC1_Load_WTI_Crude",
+            "PC1_Load_Gold": "Lvl_PC1_Load_Gold",
+            "PC1_Load_Copper": "Lvl_PC1_Load_Copper",
+            "PC1_Load_Corn": "Lvl_PC1_Load_Corn",
             "Commodity_Systemic_Regime": "Levels_Systemic_Regime",
         }
     )
@@ -1182,9 +1195,10 @@ def build_visual_dashboard_sheet(
 ) -> tuple[list[list[Any]], dict[str, Any]]:
     """
     Build Visual_Dashboard tab:
-      - Left canvas (Cols A-U, Rows 1-104): clean 2-col x 5-row executive chart gallery (10 charts)
-      - Right helper data area (Cols W-AN): weekly-sampled rolling series, cumulative PC trends,
-        and 4-panel comparison / loading comparison tables powering native charts smoothly.
+      - Left canvas (Cols A-U, Rows 1-125): clean 2-col x 6-row executive chart gallery (12 charts)
+      - Right helper data area (Cols W-BB): weekly-sampled rolling series (Returns & Levels),
+        cumulative Return PC trends, direct Level Prices Lvl_PC1-Lvl_PC3 scores, and
+        4-panel summary / PC1 loading profile tables powering all 12 native charts smoothly.
     """
     # Weekly sample (every 5th trading day + final row) for crisp fast-rendering time-series charts
     n_reg = len(combined_regime_df)
@@ -1193,15 +1207,22 @@ def build_visual_dashboard_sheet(
         w_idxs.append(n_reg - 1)
     w_reg = combined_regime_df.iloc[w_idxs].reset_index(drop=True)
 
-    # Weekly cumulative standardized PC1..PC3 scores for Returns and Ratio Returns
-    ret_sc = panels["returns"]["pca"]["scores_df"].copy()
-    rr_sc = panels["ratio_returns"]["pca"]["scores_df"].copy()
-    sc_m = pd.merge(
-        ret_sc[["Date", "PC1", "PC2", "PC3"]].rename(columns={"PC1": "Ret_PC1", "PC2": "Ret_PC2", "PC3": "Ret_PC3"}),
-        rr_sc[["Date", "PC1", "PC2", "PC3"]].rename(columns={"PC1": "RR_PC1", "PC2": "RR_PC2", "PC3": "RR_PC3"}),
-        on="Date",
-        how="inner",
-    ).reset_index(drop=True)
+    # Weekly scores table: Cumulative Returns/Ratio-Returns PC1-PC3 + direct Level Prices Lvl_PC1-Lvl_PC3
+    lvl_sc = panels["levels"]["pca"]["scores_df"][["Date", "PC1", "PC2", "PC3"]].rename(
+        columns={"PC1": "Lvl_PC1", "PC2": "Lvl_PC2", "PC3": "Lvl_PC3"}
+    )
+    ret_sc = panels["returns"]["pca"]["scores_df"][["Date", "PC1", "PC2", "PC3"]].rename(
+        columns={"PC1": "Ret_PC1", "PC2": "Ret_PC2", "PC3": "Ret_PC3"}
+    )
+    rr_sc = panels["ratio_returns"]["pca"]["scores_df"][["Date", "PC1", "PC2", "PC3"]].rename(
+        columns={"PC1": "RR_PC1", "PC2": "RR_PC2", "PC3": "RR_PC3"}
+    )
+    sc_m = (
+        ret_sc.merge(rr_sc, on="Date", how="inner")
+        .merge(lvl_sc, on="Date", how="left")
+        .sort_values("Date")
+        .reset_index(drop=True)
+    )
     for c in ("Ret_PC1", "Ret_PC2", "Ret_PC3", "RR_PC1", "RR_PC2", "RR_PC3"):
         sc_m[c] = sc_m[c].astype(float).cumsum()
     s_idxs = list(range(0, len(sc_m), 5))
@@ -1225,20 +1246,20 @@ def build_visual_dashboard_sheet(
     for i, sp in enumerate(COMMODITY_SPECS):
         load_comp_rows.append([sp[2], fmt_num(lvl_load1[i], 3), fmt_num(ret_load1[i], 3)])
 
-    n_rows = max(110, len(w_reg) + 5, len(w_sc) + 5)
-    n_cols = 45  # Cols 0..44 (A..AS)
+    n_rows = max(130, len(w_reg) + 5, len(w_sc) + 5)
+    n_cols = 54  # Cols 0..53 (A..BB)
     grid: list[list[Any]] = [[""] * n_cols for _ in range(n_rows)]
 
     latest_r = combined_regime_df.iloc[-1]
-    grid[0][0] = "AGENT 4: COMMODITY PCA & SYSTEMIC REGIME VISUAL DASHBOARD (10 NATIVE CHARTS)"
+    grid[0][0] = "AGENT 4: COMMODITY PCA & SYSTEMIC REGIME VISUAL DASHBOARD (12 NATIVE CHARTS)"
     grid[1][0] = (
         f"Latest ({latest_r['Date']}): Commodity Regime = {latest_r['Commodity_Systemic_Regime']} | "
         f"Returns 252d AR3 = {latest_r['Absorption_Ratio_Top3']:.2f}% (Z = {latest_r['AR3_Causal_Z252']:+.2f}) | "
         f"Fast63d AR3 = {latest_r['Fast63d_AR3']:.2f}% | EffRank = {latest_r['Effective_Rank_Entropy']:.2f} / 11"
     )
 
-    # Helper Block A (Cols 22..33, W..AH): Weekly Rolling Systemic Regime Series
-    grid[0][22] = "CHART HELPER A: WEEKLY ROLLING COMMODITY REGIME"
+    # Helper Block A (Cols 22..37): Weekly Rolling Systemic Regime + Returns & Levels PC1 Loadings
+    grid[0][22] = "CHART HELPER A: WEEKLY ROLLING COMMODITY REGIME & LOADINGS (RETURNS + LEVELS)"
     hdr_a = [
         "Date",
         "PC1_Var_Pct",
@@ -1246,12 +1267,16 @@ def build_visual_dashboard_sheet(
         "Fast63d_AR3_Pct",
         "AR3_Z252",
         "Eff_Rank",
-        "WTI_PC1",
-        "Gold_PC1",
-        "Copper_PC1",
-        "Corn_PC1",
+        "Ret_WTI_PC1",
+        "Ret_Gold_PC1",
+        "Ret_Copper_PC1",
+        "Ret_Corn_PC1",
         "RatioRet_AR3",
         "Levels_AR3",
+        "Lvl_WTI_PC1",
+        "Lvl_Gold_PC1",
+        "Lvl_Copper_PC1",
+        "Lvl_Corn_PC1",
     ]
     for j, h in enumerate(hdr_a):
         grid[1][22 + j] = h
@@ -1269,35 +1294,50 @@ def build_visual_dashboard_sheet(
         grid[r_idx][31] = fmt_num(row["PC1_Load_Corn"], 3)
         grid[r_idx][32] = fmt_num(row["RatioRet_AR3_252d"], 2)
         grid[r_idx][33] = fmt_num(row["Levels_AR3_252d"], 2)
+        grid[r_idx][34] = fmt_num(row["Lvl_PC1_Load_WTI_Crude"], 3)
+        grid[r_idx][35] = fmt_num(row["Lvl_PC1_Load_Gold"], 3)
+        grid[r_idx][36] = fmt_num(row["Lvl_PC1_Load_Copper"], 3)
+        grid[r_idx][37] = fmt_num(row["Lvl_PC1_Load_Corn"], 3)
 
-    # Helper Block B (Cols 35..41, AJ..AP): Weekly Cumulative Standardized PC1-PC3 Scores
-    grid[0][35] = "CHART HELPER B: CUMULATIVE PC SCORES (WEEKLY)"
-    hdr_b = ["Date", "Ret_Cum_PC1", "Ret_Cum_PC2", "Ret_Cum_PC3", "RR_Cum_PC1", "RR_Cum_PC2", "RR_Cum_PC3"]
+    # Helper Block B (Cols 39..48): Weekly Cumulative Returns PC1-PC3 + Direct Level Prices Lvl_PC1-Lvl_PC3
+    grid[0][39] = "CHART HELPER B: CUMULATIVE RETURN PCs & LEVEL PRICES PC SCORES (WEEKLY)"
+    hdr_b = [
+        "Date",
+        "Ret_Cum_PC1",
+        "Ret_Cum_PC2",
+        "Ret_Cum_PC3",
+        "RR_Cum_PC1",
+        "RR_Cum_PC2",
+        "RR_Cum_PC3",
+        "Lvl_PC1",
+        "Lvl_PC2",
+        "Lvl_PC3",
+    ]
     for j, h in enumerate(hdr_b):
-        grid[1][35 + j] = h
+        grid[1][39 + j] = h
     for i, row in w_sc.iterrows():
         r_idx = 2 + int(i)
-        grid[r_idx][35] = str(row["Date"])
-        grid[r_idx][36] = fmt_num(row["Ret_PC1"], 2)
-        grid[r_idx][37] = fmt_num(row["Ret_PC2"], 2)
-        grid[r_idx][38] = fmt_num(row["Ret_PC3"], 2)
-        grid[r_idx][39] = fmt_num(row["RR_PC1"], 2)
-        grid[r_idx][40] = fmt_num(row["RR_PC2"], 2)
-        grid[r_idx][41] = fmt_num(row["RR_PC3"], 2)
+        grid[r_idx][39] = str(row["Date"])
+        grid[r_idx][40] = fmt_num(row["Ret_PC1"], 2)
+        grid[r_idx][41] = fmt_num(row["Ret_PC2"], 2)
+        grid[r_idx][42] = fmt_num(row["Ret_PC3"], 2)
+        grid[r_idx][43] = fmt_num(row["RR_PC1"], 2)
+        grid[r_idx][44] = fmt_num(row["RR_PC2"], 2)
+        grid[r_idx][45] = fmt_num(row["RR_PC3"], 2)
+        grid[r_idx][46] = fmt_num(row["Lvl_PC1"], 3)
+        grid[r_idx][47] = fmt_num(row["Lvl_PC2"], 3)
+        grid[r_idx][48] = fmt_num(row["Lvl_PC3"], 3)
 
-    # Helper Block C (Cols 42..44? Wait: need 4 cols -> place below or expand? Place in Cols 42..45 -> let's use n_cols=47!)
-    for row in grid:
-        row.extend(["", ""])  # expand to 47 cols (0..46)
-
-    grid[0][43] = "CHART HELPER C: 4-PANEL SUMMARY & PC1 PROFILES"
+    # Helper Block C (Cols 50..53): 4-Panel Variance Summary & PC1 Loading Comparison
+    grid[0][50] = "CHART HELPER C: 4-PANEL SUMMARY & PC1 PROFILES"
     for r_off, prow in enumerate(panel_comp_rows):
         for c_off, val in enumerate(prow):
-            grid[1 + r_off][43 + c_off] = val
+            grid[1 + r_off][50 + c_off] = val
 
     load_start = 8
     for r_off, lrow in enumerate(load_comp_rows):
         for c_off, val in enumerate(lrow):
-            grid[load_start + r_off][43 + c_off] = val
+            grid[load_start + r_off][50 + c_off] = val
 
     dash_meta = {
         "n_weekly_roll": len(w_reg),
@@ -1517,11 +1557,11 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "chart_type": "COLUMN",
             "x_title": "Commodity PCA Panel",
             "y_left_title": "Variance Explained (%)",
-            "domain": {"tab": "Visual_Dashboard", "sr": pc_sr, "er": pc_er, "sc": 43, "ec": 44},
+            "domain": {"tab": "Visual_Dashboard", "sr": pc_sr, "er": pc_er, "sc": 50, "ec": 51},
             "series": [
-                {"tab": "Visual_Dashboard", "sr": pc_sr, "er": pc_er, "sc": 44, "ec": 45, "color": "#1F4E78"},
-                {"tab": "Visual_Dashboard", "sr": pc_sr, "er": pc_er, "sc": 45, "ec": 46, "color": "#5B9BD5"},
-                {"tab": "Visual_Dashboard", "sr": pc_sr, "er": pc_er, "sc": 46, "ec": 47, "color": "#A9D18E"},
+                {"tab": "Visual_Dashboard", "sr": pc_sr, "er": pc_er, "sc": 51, "ec": 52, "color": "#1F4E78"},
+                {"tab": "Visual_Dashboard", "sr": pc_sr, "er": pc_er, "sc": 52, "ec": 53, "color": "#5B9BD5"},
+                {"tab": "Visual_Dashboard", "sr": pc_sr, "er": pc_er, "sc": 53, "ec": 54, "color": "#A9D18E"},
             ],
         }
     )
@@ -1566,7 +1606,7 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
         }
     )
 
-    # Row 4 (Row 63): Cross-Sector Commodity PC1 Loadings & Multi-Panel Coupling Comparison
+    # Row 4 (Row 63): Cross-Sector Commodity PC1 Loadings (Returns) & Multi-Panel Coupling Comparison
     charts.append(
         {
             "target_tab": "Visual_Dashboard",
@@ -1574,10 +1614,10 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "anchor_col": 0,
             "width": 660,
             "height": 380,
-            "title": "7. Rolling 252d PC1 Loadings — WTI Crude, Gold, Copper & Corn (Cross-Sector Coupling)",
+            "title": "7. Rolling 252d PC1 Loadings (Returns) — WTI Crude, Gold, Copper & Corn (Cross-Sector Coupling)",
             "chart_type": "LINE",
             "x_title": "Date",
-            "y_left_title": "PC1 Correlation Loading",
+            "y_left_title": "PC1 Correlation Loading (Returns)",
             "domain": {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_wr, "sc": 22, "ec": 23},
             "series": [
                 {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_wr, "sc": 28, "ec": 29, "axis": "LEFT_AXIS", "color": "#1F4E78", "line_width": 2},
@@ -1607,7 +1647,7 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
         }
     )
 
-    # Row 5 (Row 83): Cumulative Standardized PC1-PC3 Trends & Level vs Return PC1 Loadings
+    # Row 5 (Row 83): Cumulative Standardized PC1-PC3 Trends (Returns) & Level vs Return PC1 Loadings
     charts.append(
         {
             "target_tab": "Visual_Dashboard",
@@ -1619,11 +1659,11 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "chart_type": "LINE",
             "x_title": "Date",
             "y_left_title": "Cumulative Standardized Score",
-            "domain": {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 35, "ec": 36},
+            "domain": {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 39, "ec": 40},
             "series": [
-                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 36, "ec": 37, "axis": "LEFT_AXIS", "color": "#1F4E78", "line_width": 2},
-                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 37, "ec": 38, "axis": "LEFT_AXIS", "color": "#D93025", "line_width": 2},
-                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 38, "ec": 39, "axis": "LEFT_AXIS", "color": "#38761D", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 40, "ec": 41, "axis": "LEFT_AXIS", "color": "#1F4E78", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 41, "ec": 42, "axis": "LEFT_AXIS", "color": "#D93025", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 42, "ec": 43, "axis": "LEFT_AXIS", "color": "#38761D", "line_width": 2},
             ],
         }
     )
@@ -1638,10 +1678,51 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "chart_type": "COLUMN",
             "x_title": "Commodity",
             "y_left_title": "PC1 Correlation Loading",
-            "domain": {"tab": "Visual_Dashboard", "sr": lc_sr, "er": lc_er, "sc": 43, "ec": 44},
+            "domain": {"tab": "Visual_Dashboard", "sr": lc_sr, "er": lc_er, "sc": 50, "ec": 51},
             "series": [
-                {"tab": "Visual_Dashboard", "sr": lc_sr, "er": lc_er, "sc": 44, "ec": 45, "color": "#5B9BD5"},
-                {"tab": "Visual_Dashboard", "sr": lc_sr, "er": lc_er, "sc": 45, "ec": 46, "color": "#1F4E78"},
+                {"tab": "Visual_Dashboard", "sr": lc_sr, "er": lc_er, "sc": 51, "ec": 52, "color": "#5B9BD5"},
+                {"tab": "Visual_Dashboard", "sr": lc_sr, "er": lc_er, "sc": 52, "ec": 53, "color": "#1F4E78"},
+            ],
+        }
+    )
+
+    # Row 6 (Row 103): Commodity Level Prices PC1-PC3 Scores & Rolling 252d Level PC1 Loadings
+    charts.append(
+        {
+            "target_tab": "Visual_Dashboard",
+            "anchor_row": 103,
+            "anchor_col": 0,
+            "width": 660,
+            "height": 380,
+            "title": "11. Commodity Level Prices PCA Scores Time Series — Lvl_PC1 to Lvl_PC3 (2007–2026)",
+            "chart_type": "LINE",
+            "x_title": "Date",
+            "y_left_title": "Standardized Level PC Score (Z-Score)",
+            "domain": {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 39, "ec": 40},
+            "series": [
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 46, "ec": 47, "axis": "LEFT_AXIS", "color": "#1F4E78", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 47, "ec": 48, "axis": "LEFT_AXIS", "color": "#D93025", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_ws, "sc": 48, "ec": 49, "axis": "LEFT_AXIS", "color": "#38761D", "line_width": 2},
+            ],
+        }
+    )
+    charts.append(
+        {
+            "target_tab": "Visual_Dashboard",
+            "anchor_row": 103,
+            "anchor_col": 10,
+            "width": 660,
+            "height": 380,
+            "title": "12. Rolling 252d PC1 Loadings (Level Prices) — WTI Crude, Gold, Copper & Corn (Cross-Sector Coupling)",
+            "chart_type": "LINE",
+            "x_title": "Date",
+            "y_left_title": "PC1 Correlation Loading (Level Prices)",
+            "domain": {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_wr, "sc": 22, "ec": 23},
+            "series": [
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_wr, "sc": 34, "ec": 35, "axis": "LEFT_AXIS", "color": "#1F4E78", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_wr, "sc": 35, "ec": 36, "axis": "LEFT_AXIS", "color": "#F4B400", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_wr, "sc": 36, "ec": 37, "axis": "LEFT_AXIS", "color": "#D93025", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": 1, "er": 2 + n_wr, "sc": 37, "ec": 38, "axis": "LEFT_AXIS", "color": "#38761D", "line_width": 2},
             ],
         }
     )
@@ -2064,6 +2145,18 @@ def publish_to_sheets_cli(
         if tab_name not in sheet_map:
             run_cmd(["gsheets", "mutate", "add-sheet", dest_id, "--title", tab_name])
     sheet_map = get_sheet_map()
+    info_res = run_cmd(["gsheets", "readonly", "info", dest_id, "--json"])
+    full_meta = json.loads(info_res.stdout)
+    existing_charts: list[int] = []
+    existing_cfs: dict[int, int] = {}
+    for s in full_meta.get("sheets", []):
+        pr = s.get("properties", {})
+        sid_m = int(pr.get("sheetId", 0))
+        for ch in s.get("charts", []):
+            if "chartId" in ch:
+                existing_charts.append(int(ch["chartId"]))
+        if s.get("conditionalFormats"):
+            existing_cfs[sid_m] = len(s["conditionalFormats"])
 
     format_reqs: list[dict[str, Any]] = []
     for tab_name, csv_path, freeze_col_a, is_multi_section in tab_specs:
@@ -2129,7 +2222,7 @@ def publish_to_sheets_cli(
             for r0 in sub_r:
                 format_reqs.append(_make_format_request(sid, r0, r0 + 1, 0, n_cols, "#D9E1F2", "#000000", bold=True))
 
-    visual_reqs = _build_visual_batch_requests(sheet_map, color_scales, chart_specs, [], {})
+    visual_reqs = _build_visual_batch_requests(sheet_map, color_scales, chart_specs, existing_charts, existing_cfs)
     all_reqs = format_reqs + visual_reqs
     if all_reqs:
         print(f"  Applying formatting, {len(color_scales)} color scales & {len(chart_specs)} native charts via raw-batch...")
@@ -2397,7 +2490,7 @@ def main() -> None:
 
     if not args.skip_upload:
         publish_to_sheets(args.dest_id, tab_specs, color_scales, chart_specs, backend=args.backend)
-        print("\n[DONE] Agent 4 Commodity PCA + Heatmaps + 10 Charts published to Google Sheets!")
+        print(f"\n[DONE] Agent 4 Commodity PCA + Heatmaps + {len(chart_specs)} Charts published to Google Sheets!")
     else:
         print("\n[DONE] Agent 4 local Commodity PCA complete (--skip-upload specified).")
 
