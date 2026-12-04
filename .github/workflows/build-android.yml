@@ -1,0 +1,61 @@
+name: Build SeanAnalytics Android APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "android-app/**"
+      - ".github/workflows/build-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+          gradle-home-cache-cleanup: true
+
+      - name: Run unit tests & build Debug APK
+        working-directory: android-app
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
+
+      - name: Rename APK for easy download
+        run: cp android-app/app/build/outputs/apk/debug/app-debug.apk SeanAnalytics.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SeanAnalytics-APK
+          path: SeanAnalytics.apk
+          retention-days: 30
+
+      - name: Publish direct APK download to GitHub Release (latest-apk)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk SeanAnalytics.apk --clobber
+            gh release edit latest-apk --notes "Latest auto-built SeanAnalytics Android APK (commit ${GITHUB_SHA::7}). Tap SeanAnalytics.apk below on your Android phone to download & install."
+          else
+            gh release create latest-apk SeanAnalytics.apk \
+              --title "SeanAnalytics Android App (Latest APK)" \
+              --notes "Latest auto-built SeanAnalytics Android APK (commit ${GITHUB_SHA::7}). Tap SeanAnalytics.apk below on your Android phone to download & install." \
+              --prerelease=false
+          fi

@@ -1401,6 +1401,44 @@ def save_clean_csv(df: pd.DataFrame, path: Path, decimals: int = 6) -> None:
             raise ValueError(f"Found forbidden literal token {bad_tok} in {path}")
 
 
+def save_mobile_json(clean_df: pd.DataFrame, path: Path) -> None:
+    """
+    Save compact JSON feed for the Android app (dates + all 44 preprocessed series + USD-base FX).
+    Converts EUR/USD -> USD/EUR and GBP/USD -> USD/GBP via 1 / rate so all FX series share USD base.
+    """
+    from datetime import datetime, timezone
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dates = clean_df["Date"].astype(str).tolist()
+    series_out: dict[str, list[float | None]] = {}
+
+    for col in clean_df.columns:
+        if col == "Date":
+            continue
+        vals = clean_df[col].to_numpy(dtype="float64")
+        dec = 4 if col in ("EUR/USD", "GBP/USD", "USD/CNY", "USD/SGD", "USD/MYR", "Copper (USD/lb)") else 3
+        series_out[col] = [
+            round(float(v), dec) if np.isfinite(v) else None for v in vals
+        ]
+
+    # Pre-compute USD-base inverted FX pairs for direct mobile consumption
+    for src_col, dst_col in [("EUR/USD", "USD/EUR"), ("GBP/USD", "USD/GBP")]:
+        if src_col in clean_df.columns:
+            vals = clean_df[src_col].to_numpy(dtype="float64")
+            series_out[dst_col] = [
+                round(float(1.0 / v), 4) if (np.isfinite(v) and v > 0) else None for v in vals
+            ]
+
+    payload = {
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "latest_date": dates[-1] if dates else "",
+        "row_count": len(dates),
+        "dates": dates,
+        "series": series_out,
+    }
+    path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+
+
 def save_rows_csv(rows: list[list[Any]], path: Path) -> None:
     """Save a 2D list of rows cleanly to CSV."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1966,12 +2004,14 @@ def main() -> None:
     p_ratios = out_dir / "Cross_Asset_Ratios.csv"
     p_ml = out_dir / "ML_Ready_Dataset.csv"
     p_dict = out_dir / "Feature_Dictionary.csv"
+    p_mobile = out_dir / "market_data.json"
 
     save_rows_csv(summary_rows, p_summary)
     save_clean_csv(clean_df, p_preproc, decimals=6)
     save_clean_csv(ratios_df, p_ratios, decimals=6)
     save_clean_csv(ml_df, p_ml, decimals=6)
     feat_dict_df.to_csv(p_dict, index=False, na_rep="")
+    save_mobile_json(clean_df, p_mobile)
 
     # Print rich summary to console
     total_cells = (

@@ -1,7 +1,18 @@
 # Local secrets & environment configuration
 .env
-*.json
-!package.json
+*service-account*.json
+*credentials*.json
+google-services.json
+
+# Android build outputs
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/.idea/
+*.iml
+*.keystore
+*.jks
 
 # Generated processed, exploration & commodity PCA outputs (built fresh on every run & uploaded as Actions artifacts)
 data/processed/

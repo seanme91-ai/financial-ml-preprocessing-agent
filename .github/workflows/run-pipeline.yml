@@ -1,4 +1,4 @@
-name: Daily Financial Data Update, ML Preprocessing, Exploration & Commodity PCA (Agents 1-4)
+name: Daily Financial Data Update & ML Preprocessing Pipeline
 
 on:
   schedule:
@@ -7,26 +7,21 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "android-app/**"
+      - ".github/workflows/build-android.yml"
+      - "README.md"
+      - "GEMINI.md"
   workflow_dispatch:
     inputs:
       skip_daily_fetch:
-        description: "Skip Agent 1 daily market fetch (run Agents 2-4 only)"
-        required: false
-        default: false
-        type: boolean
-      skip_exploration:
-        description: "Skip Agent 3 data exploration (PCA, Rolling PCA, FA, Clustering)"
-        required: false
-        default: false
-        type: boolean
-      skip_commodity_pca:
-        description: "Skip Agent 4 commodity PCA (Levels, Returns, Ratios, Ratio Returns & Regime)"
+        description: "Skip Agent 1 daily market fetch (run ML preprocessing only)"
         required: false
         default: false
         type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   run-pipeline:
@@ -78,65 +73,30 @@ jobs:
             python pipeline.py --skip-fetch --skip-upload
           fi
 
-      - name: "Agent 3: Run PCA, Rolling PCA, Factor Analysis & Hierarchical Clustering (9 tabs)"
-        if: ${{ inputs.skip_exploration != true }}
-        env:
-          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
-          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          DEST_SHEET_ID: ${{ secrets.DEST_SHEET_ID }}
-          EXPLORATION_SHEET_ID: ${{ secrets.EXPLORATION_SHEET_ID }}
+      - name: Publish market_data.json to data branch for Android app
         run: |
-          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ] && [ -n "$EXPLORATION_SHEET_ID" ]; then
-            echo "Running Agent 3 (data_exploration.py) from freshly processed Agent 2 dataset via Apps Script..."
-            python data_exploration.py --skip-fetch --backend webapp
-          elif [ -n "$GOOGLE_SERVICE_ACCOUNT_JSON" ] && [ -n "$EXPLORATION_SHEET_ID" ]; then
-            echo "Running Agent 3 (data_exploration.py) via Google Sheets API..."
-            python data_exploration.py --skip-fetch --backend api
-          else
-            echo "::notice::EXPLORATION_SHEET_ID or Google Sheets cloud credentials not set. Running Agent 3 offline verification."
-            python data_exploration.py --skip-fetch --skip-upload
+          if [ ! -f data/processed/market_data.json ]; then
+            echo "market_data.json not found; skipping publish."
+            exit 0
           fi
-
-      - name: "Agent 4: Run Commodity PCA (Levels, Returns, Ratios, Ratio Returns & Regime, 10 tabs)"
-        if: ${{ inputs.skip_commodity_pca != true }}
+          TMP_DIR=$(mktemp -d)
+          cp data/processed/market_data.json "$TMP_DIR/market_data.json"
+          cd "$TMP_DIR"
+          git init -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add market_data.json
+          git commit -m "Update market_data.json ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin data
         env:
-          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
-          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          DEST_SHEET_ID: ${{ secrets.DEST_SHEET_ID }}
-          COMMODITY_PCA_SHEET_ID: ${{ secrets.COMMODITY_PCA_SHEET_ID }}
-        run: |
-          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ] && [ -n "$COMMODITY_PCA_SHEET_ID" ]; then
-            echo "Running Agent 4 (commodity_pca.py) from freshly processed Agent 2 dataset via Apps Script..."
-            python commodity_pca.py --skip-fetch --backend webapp
-          elif [ -n "$GOOGLE_SERVICE_ACCOUNT_JSON" ] && [ -n "$COMMODITY_PCA_SHEET_ID" ]; then
-            echo "Running Agent 4 (commodity_pca.py) via Google Sheets API..."
-            python commodity_pca.py --skip-fetch --backend api
-          else
-            echo "::notice::COMMODITY_PCA_SHEET_ID or Google Sheets cloud credentials not set. Running Agent 4 offline verification."
-            python commodity_pca.py --skip-fetch --skip-upload
-          fi
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Upload processed CSV outputs (Agent 2)
+      - name: Upload processed CSV outputs
         uses: actions/upload-artifact@v4
         with:
           name: processed-ml-datasets
-          path: data/processed/*.csv
-          retention-days: 14
-
-      - name: Upload data exploration CSV outputs (Agent 3)
-        if: ${{ inputs.skip_exploration != true }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: data-exploration-outputs
-          path: data/exploration/*.csv
-          retention-days: 14
-
-      - name: Upload commodity PCA CSV outputs (Agent 4)
-        if: ${{ inputs.skip_commodity_pca != true }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: commodity-pca-outputs
-          path: data/commodity_pca/*.csv
+          path: |
+            data/processed/*.csv
+            data/processed/market_data.json
           retention-days: 14
