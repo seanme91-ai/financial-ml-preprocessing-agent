@@ -679,6 +679,7 @@ def run_rolling_commodity_pca(
         "dynamics_df": dyn_df,
         "roll_dates": roll_dates,
         "pc1_loadings_all": pc1_loadings_all,
+        "pc2_loadings_all": pc2_loadings_all,
         "stress_peaks": stress_peaks,
     }
 
@@ -2295,6 +2296,128 @@ def publish_to_sheets(
 # =============================================================================
 
 
+def save_commodity_pca_mobile_json(panels: dict[str, dict[str, Any]], path: Path) -> None:
+    """
+    Export compact JSON for the SeanAnalytics Android app (Tab 2: Commodity PCA):
+      - Rolling 252d PC1 & PC2 loadings per panel
+      - Full-sample PC1..PC3 scores time series per panel
+      - Aligned Rolling 252d AR3 across all 4 panels (levels, returns, ratios, ratio_returns)
+    """
+    from datetime import datetime, timezone
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    core_commodities = ["WTI Crude", "Natural Gas", "Gold", "Copper", "Soybeans", "Corn"]
+    core_ratios = [
+        "WTI / Gold",
+        "Copper / Gold",
+        "WTI / NatGas",
+        "Soybeans / Corn",
+        "Gold / Silver",
+        "Copper / WTI",
+    ]
+
+    def clean_list(arr: Any, decimals: int = 3) -> list[float | None]:
+        out: list[float | None] = []
+        for v in arr:
+            try:
+                fv = float(v)
+                out.append(round(fv, decimals) if math.isfinite(fv) else None)
+            except (TypeError, ValueError):
+                out.append(None)
+        return out
+
+    # Build aligned AR3 date axis across all 4 panels
+    ar3_frames = []
+    for key in ("levels", "returns", "ratios", "ratio_returns"):
+        ddf = panels[key]["roll"]["dynamics_df"][["Date", "Absorption_Ratio_Top3"]].copy()
+        ddf = ddf.rename(columns={"Absorption_Ratio_Top3": key})
+        ar3_frames.append(ddf)
+
+    ar3_merged = ar3_frames[0]
+    for nxt in ar3_frames[1:]:
+        ar3_merged = ar3_merged.merge(nxt, on="Date", how="outer")
+    ar3_merged = ar3_merged.sort_values("Date").reset_index(drop=True)
+
+    ar3_dates = ar3_merged["Date"].astype(str).tolist()
+    ar3_series = {
+        key: clean_list(ar3_merged[key].to_numpy(dtype=np.float64), decimals=2)
+        for key in ("levels", "returns", "ratios", "ratio_returns")
+    }
+
+    panel_titles = {
+        "levels": ("PCA Level", "Commodity Level Prices"),
+        "returns": ("PCA Return", "Commodity 1d Log Returns"),
+        "ratios": ("PCA Ratio Level", "Commodity Price Ratios"),
+        "ratio_returns": ("PCA Ratio Return", "Commodity Price Ratio 1d Log Returns"),
+    }
+
+    panels_out: dict[str, Any] = {}
+    for key in ("levels", "returns", "ratios", "ratio_returns"):
+        pinfo = panels[key]
+        labels = pinfo["labels"]
+        pca = pinfo["pca"]
+        roll = pinfo["roll"]
+        dyn_df = roll["dynamics_df"]
+        roll_dates = [str(d) for d in roll["roll_dates"].tolist()]
+        pc1_all = roll["pc1_loadings_all"]
+        pc2_all = roll["pc2_loadings_all"]
+
+        if key in ("levels", "returns"):
+            selected_assets = [a for a in core_commodities if a in labels]
+            default_visible = list(selected_assets)
+        else:
+            # Show the 6 primary ratios by default, and allow toggling the remaining ratios too
+            selected_assets = [r for r in core_ratios if r in labels] + [
+                r for r in labels if r not in core_ratios
+            ]
+            default_visible = [r for r in core_ratios if r in labels]
+
+        pc1_map: dict[str, list[float | None]] = {}
+        pc2_map: dict[str, list[float | None]] = {}
+        for asset in selected_assets:
+            idx = labels.index(asset)
+            pc1_map[asset] = clean_list(pc1_all[:, idx], decimals=3)
+            pc2_map[asset] = clean_list(pc2_all[:, idx], decimals=3)
+
+        scores_df = pca["scores_df"]
+        score_dates = scores_df["Date"].astype(str).tolist()
+        scores_map = {
+            f"PC{k}": clean_list(scores_df[f"PC{k}"].to_numpy(dtype=np.float64), decimals=3)
+            for k in (1, 2, 3)
+            if f"PC{k}" in scores_df.columns
+        }
+
+        lat = dyn_df.iloc[-1]
+        short_title, desc_title = panel_titles[key]
+        panels_out[key] = {
+            "title": short_title,
+            "subtitle": f"{desc_title} ({len(labels)} series)",
+            "roll_dates": roll_dates,
+            "loading_assets": selected_assets,
+            "default_visible_assets": default_visible,
+            "pc1_loadings": pc1_map,
+            "pc2_loadings": pc2_map,
+            "score_dates": score_dates,
+            "scores": scores_map,
+            "pc_var_exp_pct": [round(float(x), 2) for x in pca["var_exp_pct"][:3]],
+            "pc_themes": list(pca["themes"][:3]),
+            "latest_ar3": round(float(lat["Absorption_Ratio_Top3"]), 2),
+            "latest_ar3_z": round(float(lat["AR3_Causal_Z252"]), 2) if pd.notna(lat["AR3_Causal_Z252"]) else None,
+            "latest_regime": str(lat["Commodity_Systemic_Regime"]),
+        }
+
+    payload = {
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "latest_date": ar3_dates[-1] if ar3_dates else "",
+        "rolling_window": int(panels["returns"]["roll"]["window"]),
+        "ar3_dates": ar3_dates,
+        "ar3_series": ar3_series,
+        "panels": panels_out,
+    }
+    path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Agent 4: Commodity PCA (Levels, Returns, Ratios, Ratio Returns) & Commodity Systemic Regime"
@@ -2491,6 +2614,9 @@ def main() -> None:
     save_clean_csv(scores_ratios_df, p_sc34, decimals=5)
     save_clean_csv(combined_regime_df, p_reg, decimals=4)
     save_rows_csv(snap_rows, p_snap)
+    p_mobile_pca = out_dir / "commodity_pca.json"
+    save_commodity_pca_mobile_json(panels, p_mobile_pca)
+    print(f"  Saved mobile JSON           : {p_mobile_pca.name} ({p_mobile_pca.stat().st_size / (1024 * 1024):.2f} MB)")
 
     # (tab_name, csv_path, freeze_col_a, is_multi_section)
     tab_specs: list[tuple[str, Path, bool, bool]] = [

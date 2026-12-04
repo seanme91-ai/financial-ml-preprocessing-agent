@@ -83,25 +83,6 @@ jobs:
             python pipeline.py --skip-fetch --skip-upload
           fi
 
-      - name: Publish market_data.json to data branch for Android app
-        run: |
-          if [ ! -f data/processed/market_data.json ]; then
-            echo "market_data.json not found; skipping publish."
-            exit 0
-          fi
-          TMP_DIR=$(mktemp -d)
-          cp data/processed/market_data.json "$TMP_DIR/market_data.json"
-          cd "$TMP_DIR"
-          git init -b data
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add market_data.json
-          git commit -m "Update market_data.json ($(date -u +'%Y-%m-%d %H:%M UTC'))"
-          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git push --force origin data
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: "Agent 3: Run PCA, Rolling PCA, Factor Analysis & Hierarchical Clustering (9 tabs)"
         if: ${{ inputs.skip_exploration != true }}
         env:
@@ -142,6 +123,33 @@ jobs:
             python commodity_pca.py --skip-fetch --skip-upload
           fi
 
+      - name: Publish mobile JSON feeds (market_data.json & commodity_pca.json) to data branch
+        run: |
+          TMP_DIR=$(mktemp -d)
+          COPIED=0
+          if [ -f data/processed/market_data.json ]; then
+            cp data/processed/market_data.json "$TMP_DIR/market_data.json"
+            COPIED=1
+          fi
+          if [ -f data/commodity_pca/commodity_pca.json ]; then
+            cp data/commodity_pca/commodity_pca.json "$TMP_DIR/commodity_pca.json"
+            COPIED=1
+          fi
+          if [ "$COPIED" -eq 0 ]; then
+            echo "No mobile JSON feeds found; skipping publish."
+            exit 0
+          fi
+          cd "$TMP_DIR"
+          git init -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add *.json
+          git commit -m "Update mobile JSON feeds ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin data
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Upload processed CSV outputs (Agent 2)
         uses: actions/upload-artifact@v4
         with:
@@ -164,5 +172,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: commodity-pca-outputs
-          path: data/commodity_pca/*.csv
+          path: |
+            data/commodity_pca/*.csv
+            data/commodity_pca/commodity_pca.json
           retention-days: 14
