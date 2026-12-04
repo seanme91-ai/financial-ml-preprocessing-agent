@@ -15,6 +15,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -30,6 +31,8 @@ import com.seananalytics.app.ui.theme.NavyBackground
 import com.seananalytics.app.ui.theme.NavySurface
 import com.seananalytics.app.ui.theme.SeanAnalyticsTheme
 import com.seananalytics.app.ui.theme.TextSecondary
+import com.seananalytics.app.update.AppUpdateDialog
+import com.seananalytics.app.update.UpdateViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,9 +49,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SeanAnalyticsRoot(
     marketsViewModel: MarketsViewModel = viewModel(),
-    commodityPcaViewModel: CommodityPcaViewModel = viewModel()
+    commodityPcaViewModel: CommodityPcaViewModel = viewModel(),
+    updateViewModel: UpdateViewModel = viewModel()
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val updateState by updateViewModel.uiState.collectAsState()
+
+    AppUpdateDialog(
+        state = updateState,
+        onDismiss = { updateViewModel.dismissDialog() },
+        onCheckAgain = { updateViewModel.checkForUpdates(openDialog = true) },
+        onDownloadAndInstall = { updateViewModel.downloadAndInstall() },
+        onRetryInstall = { updateViewModel.retryInstallDownloadedApk() },
+        onOpenSettings = { updateViewModel.openInstallPermissionSettings() }
+    )
 
     Scaffold(
         containerColor = NavyBackground,
@@ -86,11 +100,15 @@ fun SeanAnalyticsRoot(
         when (selectedTab) {
             0 -> MarketsScreen(
                 viewModel = marketsViewModel,
+                updateAvailable = updateState.updateAvailable,
+                onUpdateClick = { updateViewModel.openDialog() },
                 modifier = Modifier.padding(innerPadding)
             )
 
             else -> CommodityPcaScreen(
                 viewModel = commodityPcaViewModel,
+                updateAvailable = updateState.updateAvailable,
+                onUpdateClick = { updateViewModel.openDialog() },
                 modifier = Modifier.padding(innerPadding)
             )
         }

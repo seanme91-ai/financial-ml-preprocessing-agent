@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ciVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 3
+val ciGitCommit = (project.findProperty("gitCommit") as String?) ?: "local"
+
 android {
     namespace = "com.seananalytics.app"
     compileSdk = 35
@@ -12,19 +15,38 @@ android {
         applicationId = "com.seananalytics.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = ciVersionCode
+        versionName = "1.2.0"
 
+        buildConfigField("String", "GIT_COMMIT", "\"$ciGitCommit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+        val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        val ksAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "seananalytics"
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && file(ksPath).exists()) {
+            create("persistent") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksPass
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("persistent") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        debug {
+            signingConfig = signingConfigs.findByName("persistent") ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -39,6 +61,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

@@ -21,7 +21,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "17"
@@ -32,30 +32,75 @@ jobs:
           gradle-version: "8.7"
           gradle-home-cache-cleanup: true
 
-      - name: Run unit tests & build Debug APK
+      - name: Decode persistent signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/seananalytics-release.jks
+            echo "ANDROID_KEYSTORE_PATH=/tmp/seananalytics-release.jks" >> "$GITHUB_ENV"
+            echo "Persistent signing keystore ready."
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; falling back to ephemeral debug keystore."
+          fi
+
+      - name: Run unit tests & build signed APK
         working-directory: android-app
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          VERSION_CODE=$((GITHUB_RUN_NUMBER + 10))
+          GIT_SHORT="${GITHUB_SHA::7}"
+          echo "APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "APP_GIT_SHORT=${GIT_SHORT}" >> "$GITHUB_ENV"
+          gradle :app:testDebugUnitTest :app:assembleRelease \
+            -PappVersionCode="${VERSION_CODE}" \
+            -PgitCommit="${GIT_SHORT}" \
+            --stacktrace
 
-      - name: Rename APK for easy download
-        run: cp android-app/app/build/outputs/apk/debug/app-debug.apk SeanAnalytics.apk
+      - name: Prepare SeanAnalytics.apk & version.json
+        run: |
+          cp android-app/app/build/outputs/apk/release/app-release.apk SeanAnalytics.apk
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android-app/app/build.gradle.kts | head -n 1)
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          python3 - "$VERSION_NAME" "$APP_VERSION_CODE" "$APP_GIT_SHORT" "$BUILT_AT" "$COMMIT_MSG" "$GITHUB_REPOSITORY" <<'PY'
+          import json, sys
+          vname, vcode, commit, built_at, msg, repo = sys.argv[1:]
+          payload = {
+              "versionCode": int(vcode),
+              "versionName": vname,
+              "commit": commit,
+              "builtAt": built_at,
+              "apkUrl": f"https://github.com/{repo}/releases/download/latest-apk/SeanAnalytics.apk",
+              "notes": msg,
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, indent=2)
+          print(json.dumps(payload, indent=2))
+          PY
 
-      - name: Upload APK artifact
+      - name: Upload APK & version.json artifact
         uses: actions/upload-artifact@v4
         with:
           name: SeanAnalytics-APK
-          path: SeanAnalytics.apk
+          path: |
+            SeanAnalytics.apk
+            version.json
           retention-days: 30
 
-      - name: Publish direct APK download to GitHub Release (latest-apk)
+      - name: Publish SeanAnalytics.apk & version.json to GitHub Release (latest-apk)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          NOTES="Latest auto-built SeanAnalytics Android APK (build #${APP_VERSION_CODE}, commit ${APP_GIT_SHORT}). Tap SeanAnalytics.apk below or use the in-app Update button."
           if gh release view latest-apk >/dev/null 2>&1; then
-            gh release upload latest-apk SeanAnalytics.apk --clobber
-            gh release edit latest-apk --notes "Latest auto-built SeanAnalytics Android APK (commit ${GITHUB_SHA::7}). Tap SeanAnalytics.apk below on your Android phone to download & install."
+            gh release upload latest-apk SeanAnalytics.apk version.json --clobber
+            gh release edit latest-apk --notes "$NOTES"
           else
-            gh release create latest-apk SeanAnalytics.apk \
+            gh release create latest-apk SeanAnalytics.apk version.json \
               --title "SeanAnalytics Android App (Latest APK)" \
-              --notes "Latest auto-built SeanAnalytics Android APK (commit ${GITHUB_SHA::7}). Tap SeanAnalytics.apk below on your Android phone to download & install." \
+              --notes "$NOTES" \
               --prerelease=false
           fi

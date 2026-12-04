@@ -76,11 +76,14 @@ import com.seananalytics.app.ui.theme.NavySurfaceHigh
 import com.seananalytics.app.ui.theme.SubtleBorder
 import com.seananalytics.app.ui.theme.TextPrimary
 import com.seananalytics.app.ui.theme.TextSecondary
+import com.seananalytics.app.update.AppUpdateIconButton
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MarketsScreen(
     viewModel: MarketsViewModel,
+    updateAvailable: Boolean,
+    onUpdateClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -111,6 +114,10 @@ fun MarketsScreen(
                 }
             },
             actions = {
+                AppUpdateIconButton(
+                    updateAvailable = updateAvailable,
+                    onClick = onUpdateClick
+                )
                 IconButton(onClick = { viewModel.refresh(forceRefresh = true) }) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
