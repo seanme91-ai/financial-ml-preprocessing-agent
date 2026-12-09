@@ -61,7 +61,8 @@ fun SeanAnalyticsRoot(
         onCheckAgain = { updateViewModel.checkForUpdates(openDialog = true) },
         onDownloadAndInstall = { updateViewModel.downloadAndInstall() },
         onRetryInstall = { updateViewModel.retryInstallDownloadedApk() },
-        onOpenSettings = { updateViewModel.openInstallPermissionSettings() }
+        onOpenSettings = { updateViewModel.openInstallPermissionSettings() },
+        onOpenInBrowser = { updateViewModel.openInBrowser() }
     )
 
     Scaffold(

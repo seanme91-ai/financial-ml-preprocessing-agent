@@ -74,7 +74,8 @@ fun AppUpdateDialog(
     onCheckAgain: () -> Unit,
     onDownloadAndInstall: () -> Unit,
     onRetryInstall: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenInBrowser: () -> Unit
 ) {
     if (!state.dialogVisible) return
 
@@ -184,8 +185,26 @@ fun AppUpdateDialog(
                     }
                 }
 
+                if (state.isInstalling) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = EmeraldUp
+                        )
+                        Text(
+                            text = state.statusMessage ?: "Staging update via Android PackageInstaller...",
+                            color = EmeraldUp,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+
                 state.statusMessage?.let { msg ->
-                    if (!state.isChecking && !state.isDownloading) {
+                    if (!state.isChecking && !state.isDownloading && !state.isInstalling) {
                         Text(
                             text = msg,
                             color = if (state.updateAvailable) EmeraldUp else TextPrimary,
@@ -205,7 +224,7 @@ fun AppUpdateDialog(
         },
         confirmButton = {
             when {
-                state.isDownloading || state.isChecking -> Unit
+                state.isDownloading || state.isChecking || state.isInstalling -> Unit
                 state.needsInstallPermission && state.downloadedApk != null -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = onOpenSettings) {
@@ -237,8 +256,11 @@ fun AppUpdateDialog(
             }
         },
         dismissButton = {
-            if (!state.isDownloading) {
+            if (!state.isDownloading && !state.isInstalling) {
                 Row {
+                    TextButton(onClick = onOpenInBrowser) {
+                        Text("Browser", color = ElectricBlue)
+                    }
                     TextButton(onClick = onCheckAgain) {
                         Text("Check", color = ElectricBlue)
                     }

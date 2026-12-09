@@ -14,6 +14,7 @@ data class UpdateUiState(
     val dialogVisible: Boolean = false,
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
+    val isInstalling: Boolean = false,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = -1L,
     val latestRelease: ReleaseInfo? = null,
@@ -31,18 +32,52 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<UpdateUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            InstallStatusBus.events.collect { event ->
+                when (event) {
+                    is InstallEvent.PendingUserAction -> {
+                        _uiState.update {
+                            it.copy(
+                                isInstalling = false,
+                                statusMessage = "Confirm update in Android's system dialog..."
+                            )
+                        }
+                    }
+
+                    is InstallEvent.Success -> {
+                        _uiState.update {
+                            it.copy(
+                                isInstalling = false,
+                                errorMessage = null,
+                                statusMessage = "Update installed successfully!"
+                            )
+                        }
+                    }
+
+                    is InstallEvent.Failure -> {
+                        _uiState.update {
+                            it.copy(
+                                isInstalling = false,
+                                statusMessage = null,
+                                errorMessage = event.message
+                            )
+                        }
+                    }
+                }
+            }
+        }
         checkForUpdates(openDialog = false)
     }
 
     fun openDialog() {
         _uiState.update { it.copy(dialogVisible = true, errorMessage = null) }
-        if (!_uiState.value.isChecking && !_uiState.value.isDownloading) {
+        if (!_uiState.value.isChecking && !_uiState.value.isDownloading && !_uiState.value.isInstalling) {
             checkForUpdates(openDialog = true)
         }
     }
 
     fun dismissDialog() {
-        if (!_uiState.value.isDownloading) {
+        if (!_uiState.value.isDownloading && !_uiState.value.isInstalling) {
             _uiState.update { it.copy(dialogVisible = false) }
         }
     }
@@ -91,6 +126,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isDownloading = true,
+                    isInstalling = false,
                     downloadedBytes = 0L,
                     totalBytes = -1L,
                     errorMessage = null,
@@ -107,7 +143,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isDownloading = false,
                         downloadedApk = apkFile,
-                        statusMessage = "Download complete!"
+                        statusMessage = "Preparing installation..."
                     )
                 }
                 triggerInstall(apkFile)
@@ -136,6 +172,14 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         updater.openUnknownSourcesSettings()
     }
 
+    fun openInBrowser() {
+        val url = _uiState.value.latestRelease?.apkUrl ?: AppUpdater.DEFAULT_APK_URL
+        runCatching { updater.openApkInBrowser(url) }
+            .onFailure { err ->
+                _uiState.update { it.copy(errorMessage = "Could not open browser: ${err.message}") }
+            }
+    }
+
     private fun triggerInstall(apkFile: File) {
         if (!updater.canInstallPackages()) {
             _uiState.update {
@@ -145,14 +189,28 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             updater.openUnknownSourcesSettings()
-        } else {
+            return
+        }
+
+        viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     needsInstallPermission = false,
-                    statusMessage = "Opening Android installer..."
+                    isInstalling = true,
+                    errorMessage = null,
+                    statusMessage = "Staging APK via Android PackageInstaller..."
                 )
             }
-            updater.launchApkInstaller(apkFile)
+            updater.installViaPackageInstaller(apkFile)
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isInstalling = false,
+                            statusMessage = null,
+                            errorMessage = "PackageInstaller failed: ${err.message}. Tap 'Open in Browser' to install via Chrome."
+                        )
+                    }
+                }
         }
     }
 }

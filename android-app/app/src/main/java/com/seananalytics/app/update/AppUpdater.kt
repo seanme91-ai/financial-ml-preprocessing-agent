@@ -1,16 +1,18 @@
 package com.seananalytics.app.update
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.seananalytics.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -70,7 +72,8 @@ class AppUpdater(private val context: Context) {
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val baseDir = context.externalCacheDir ?: context.cacheDir
+            val updatesDir = File(baseDir, "updates").apply { mkdirs() }
             val outFile = File(updatesDir, "SeanAnalytics.apk")
             if (outFile.exists()) outFile.delete()
 
@@ -123,18 +126,64 @@ class AppUpdater(private val context: Context) {
         }
     }
 
-    fun launchApkInstaller(apkFile: File) {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
+    fun openApkInBrowser(apkUrl: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(intent)
+    }
+
+    /**
+     * Stream the APK directly into Android's official PackageInstaller session.
+     * Avoids OEM FileProvider cache-URI permission failures and reports exact status via InstallResultReceiver.
+     */
+    suspend fun installViaPackageInstaller(apkFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val packageInstaller = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(context.packageName)
+                setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+            }
+
+            val sessionId = packageInstaller.createSession(params)
+            val session = packageInstaller.openSession(sessionId)
+            try {
+                session.openWrite("SeanAnalytics.apk", 0, apkFile.length()).use { out ->
+                    FileInputStream(apkFile).use { input ->
+                        val buffer = ByteArray(32 * 1024)
+                        var read = input.read(buffer)
+                        while (read >= 0) {
+                            out.write(buffer, 0, read)
+                            read = input.read(buffer)
+                        }
+                    }
+                    session.fsync(out)
+                }
+
+                // Explicit BroadcastReceiver intent required for FLAG_MUTABLE on Android 14+
+                val callbackIntent = Intent(context, InstallResultReceiver::class.java)
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val pendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    sessionId,
+                    callbackIntent,
+                    flags
+                )
+                session.commit(pendingIntent.intentSender)
+            } catch (err: Throwable) {
+                runCatching { session.abandon() }
+                throw err
+            } finally {
+                runCatching { session.close() }
+            }
+        }
     }
 
     private fun openFollowingRedirects(startUrl: String, timeoutMs: Int): HttpURLConnection {
