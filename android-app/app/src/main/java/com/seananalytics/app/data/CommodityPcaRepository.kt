@@ -25,7 +25,7 @@ class CommodityPcaRepository(private val context: Context) {
             // 1. Live GitHub data branch
             runCatching {
                 val text = fetchUrl(REMOTE_PCA_URL)
-                val parsed = parseDataset(text, sourceLabel = "Live GitHub")
+                val parsed = mergeFallbackLoadingsIfMissing(parseDataset(text, sourceLabel = "Live GitHub"))
                 cacheFile.writeText(text, Charsets.UTF_8)
                 parsed
             }.onSuccess { return@withContext Result.success(it) }
@@ -34,7 +34,9 @@ class CommodityPcaRepository(private val context: Context) {
             if (!forceRefresh || cacheFile.exists()) {
                 runCatching {
                     if (cacheFile.exists()) {
-                        parseDataset(cacheFile.readText(Charsets.UTF_8), sourceLabel = "Cached (Offline)")
+                        mergeFallbackLoadingsIfMissing(
+                            parseDataset(cacheFile.readText(Charsets.UTF_8), sourceLabel = "Cached (Offline)")
+                        )
                     } else {
                         null
                     }
@@ -47,6 +49,32 @@ class CommodityPcaRepository(private val context: Context) {
                 parseDataset(text, sourceLabel = "Bundled Snapshot")
             }
         }
+
+    private fun mergeFallbackLoadingsIfMissing(dataset: CommodityPcaDataset): CommodityPcaDataset {
+        val missingAny = dataset.panels.values.any { it.fullLoadingAssets.isEmpty() || it.fullLoadings.isEmpty() }
+        if (!missingAny) return dataset
+        val fallback = runCatching {
+            val text = context.assets.open(FALLBACK_ASSET).bufferedReader().use { it.readText() }
+            parseDataset(text, sourceLabel = "Bundled Snapshot")
+        }.getOrNull() ?: return dataset
+
+        val patchedPanels = dataset.panels.mapValues { (k, panel) ->
+            if (panel.fullLoadingAssets.isNotEmpty() && panel.fullLoadings.isNotEmpty()) {
+                panel
+            } else {
+                val fb = fallback.panels[k]
+                if (fb != null) {
+                    panel.copy(
+                        fullLoadingAssets = fb.fullLoadingAssets,
+                        fullLoadings = fb.fullLoadings
+                    )
+                } else {
+                    panel
+                }
+            }
+        }
+        return dataset.copy(panels = patchedPanels)
+    }
 
     private fun fetchUrl(urlString: String): String {
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
@@ -92,6 +120,9 @@ class CommodityPcaRepository(private val context: Context) {
             val latestAr3 = if (pObj.isNull("latest_ar3")) null else pObj.optDouble("latest_ar3", Double.NaN).takeIf { it.isFinite() }
             val latestAr3Z = if (pObj.isNull("latest_ar3_z")) null else pObj.optDouble("latest_ar3_z", Double.NaN).takeIf { it.isFinite() }
 
+            val fullAssetsArr = pObj.optJSONArray("full_loading_assets")
+            val fullLoadObj = pObj.optJSONObject("full_loadings")
+
             panelsMap[key] = CommodityPcaPanel(
                 key = key,
                 title = pObj.optString("title", key),
@@ -103,6 +134,8 @@ class CommodityPcaRepository(private val context: Context) {
                 pc2Loadings = parseSeriesMap(pObj.getJSONObject("pc2_loadings")),
                 scoreDates = parseStringList(pObj.getJSONArray("score_dates")),
                 scores = parseSeriesMap(pObj.getJSONObject("scores")),
+                fullLoadingAssets = if (fullAssetsArr != null) parseStringList(fullAssetsArr) else emptyList(),
+                fullLoadings = if (fullLoadObj != null) parseSeriesMap(fullLoadObj) else emptyMap(),
                 pcVarExpPct = varList,
                 pcThemes = parseStringList(pObj.optJSONArray("pc_themes") ?: JSONArray()),
                 latestAr3 = latestAr3,

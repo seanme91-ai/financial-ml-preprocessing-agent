@@ -1,5 +1,6 @@
 package com.seananalytics.app
 
+import com.seananalytics.app.data.CommodityPcaPanel
 import com.seananalytics.app.data.CommodityPcaSlicer
 import com.seananalytics.app.data.PcaTimeRange
 import org.junit.Assert.assertEquals
@@ -39,5 +40,40 @@ class CommodityPcaTest {
         assertFalse(natgas.isVisible)
         assertTrue(gold.isVisible)
         assertEquals(0.74, wti.latestValue!!, 1e-6)
+    }
+
+    @Test
+    fun buildsFullSampleLoadingRowsForPc1ToPc3() {
+        val panel = CommodityPcaPanel(
+            key = "returns",
+            title = "PCA Return",
+            subtitle = "Commodity Returns",
+            rollDates = emptyList(),
+            loadingAssets = emptyList(),
+            defaultVisibleAssets = emptyList(),
+            pc1Loadings = emptyMap(),
+            pc2Loadings = emptyMap(),
+            scoreDates = emptyList(),
+            scores = emptyMap(),
+            fullLoadingAssets = listOf("WTI Crude", "Gold"),
+            fullLoadings = mapOf(
+                "PC1" to listOf(0.82, 0.45),
+                "PC2" to listOf(-0.31, 0.74),
+                "PC3" to listOf(0.12, -0.22)
+            ),
+            pcVarExpPct = listOf(31.5, 14.0, 11.9),
+            pcThemes = listOf("Reflation", "Metals", "Grains"),
+            latestAr3 = 58.9,
+            latestAr3Z = 0.95,
+            latestRegime = "Elevated Coupling"
+        )
+
+        val rows = panel.fullLoadingRows()
+        assertEquals(2, rows.size)
+        assertEquals("WTI", rows[0].shortLabel)
+        assertEquals(0.82, rows[0].valueFor("PC1")!!, 1e-6)
+        assertEquals(-0.31, rows[0].valueFor("PC2")!!, 1e-6)
+        assertEquals(0.74, rows[1].valueFor("PC2")!!, 1e-6)
+        assertEquals(-0.22, rows[1].valueFor("PC3")!!, 1e-6)
     }
 }

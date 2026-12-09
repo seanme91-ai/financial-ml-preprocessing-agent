@@ -19,6 +19,21 @@ enum class PcaTimeRange(val label: String, val tradingDays: Int?) {
     MAX("MAX", null)
 }
 
+data class FullLoadingRow(
+    val asset: String,
+    val shortLabel: String,
+    val pc1: Double?,
+    val pc2: Double?,
+    val pc3: Double?
+) {
+    fun valueFor(pcKey: String): Double? = when (pcKey) {
+        "PC1" -> pc1
+        "PC2" -> pc2
+        "PC3" -> pc3
+        else -> null
+    }
+}
+
 data class CommodityPcaPanel(
     val key: String,
     val title: String,
@@ -30,12 +45,29 @@ data class CommodityPcaPanel(
     val pc2Loadings: Map<String, List<Double?>>,
     val scoreDates: List<String>,
     val scores: Map<String, List<Double?>>, // PC1, PC2, PC3
+    val fullLoadingAssets: List<String> = emptyList(),
+    val fullLoadings: Map<String, List<Double?>> = emptyMap(),
     val pcVarExpPct: List<Double>,
     val pcThemes: List<String>,
     val latestAr3: Double?,
     val latestAr3Z: Double?,
     val latestRegime: String
-)
+) {
+    fun fullLoadingRows(): List<FullLoadingRow> {
+        val pc1 = fullLoadings["PC1"].orEmpty()
+        val pc2 = fullLoadings["PC2"].orEmpty()
+        val pc3 = fullLoadings["PC3"].orEmpty()
+        return fullLoadingAssets.mapIndexed { idx, asset ->
+            FullLoadingRow(
+                asset = asset,
+                shortLabel = CommodityPcaSlicer.shortCommodityLabel(asset),
+                pc1 = pc1.getOrNull(idx),
+                pc2 = pc2.getOrNull(idx),
+                pc3 = pc3.getOrNull(idx)
+            )
+        }
+    }
+}
 
 data class CommodityPcaDataset(
     val generatedAt: String,

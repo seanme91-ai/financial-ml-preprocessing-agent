@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +36,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,11 +58,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.seananalytics.app.data.ChartLineSeries
 import com.seananalytics.app.data.CommodityPcaMode
+import com.seananalytics.app.data.CommodityPcaPanel
+import com.seananalytics.app.data.FullLoadingRow
 import com.seananalytics.app.data.PcaTimeRange
+import kotlin.math.abs
 import com.seananalytics.app.ui.theme.ChartPalette
 import com.seananalytics.app.ui.theme.CoralDown
 import com.seananalytics.app.ui.theme.ElectricBlue
@@ -449,6 +456,20 @@ fun CommodityPcaScreen(
                         )
                     }
                 }
+
+                // Full-Sample Commodity Loadings (PC1 - PC3) right inside Chart 3
+                state.activePanel?.let { panel ->
+                    val loadingRows = remember(panel) { panel.fullLoadingRows() }
+                    if (loadingRows.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(color = SubtleBorder, thickness = 1.dp)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        FullSampleLoadingsSection(
+                            panel = panel,
+                            rows = loadingRows
+                        )
+                    }
+                }
             }
 
             // CHART 4: Rolling 252d AR3 across ALL 4 PCA Models
@@ -480,6 +501,266 @@ fun CommodityPcaScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+}
+
+@Composable
+private fun FullSampleLoadingsSection(
+    panel: CommodityPcaPanel,
+    rows: List<FullLoadingRow>
+) {
+    val tabs = listOf("ALL", "PC1", "PC2", "PC3")
+    var selectedView by remember(panel.key) { mutableStateOf("ALL") }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Full-Sample Commodity Loadings",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimary
+        )
+        Text(
+            text = "Correlation of each asset with full-sample PC1–PC3 (+ green, − red)",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary
+        )
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            items(tabs) { tab ->
+                val selected = selectedView == tab
+                val label = when (tab) {
+                    "ALL" -> "All 3 Table"
+                    "PC1" -> "PC1${panel.pcVarExpPct.getOrNull(0)?.let { " (${String.format("%.0f%%", it)})" } ?: ""}"
+                    "PC2" -> "PC2${panel.pcVarExpPct.getOrNull(1)?.let { " (${String.format("%.0f%%", it)})" } ?: ""}"
+                    else -> "PC3${panel.pcVarExpPct.getOrNull(2)?.let { " (${String.format("%.0f%%", it)})" } ?: ""}"
+                }
+                FilterChip(
+                    selected = selected,
+                    onClick = { selectedView = tab },
+                    label = {
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = ElectricBlue.copy(alpha = 0.22f),
+                        selectedLabelColor = ElectricBlue,
+                        containerColor = NavySurfaceHigh,
+                        labelColor = TextSecondary
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = SubtleBorder,
+                        selectedBorderColor = ElectricBlue
+                    )
+                )
+            }
+        }
+
+        if (selectedView == "ALL") {
+            val sortedRows = remember(rows) {
+                rows.sortedByDescending { abs(it.pc1 ?: 0.0) }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(NavySurfaceHigh)
+                    .padding(vertical = 8.dp, horizontal = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // Header row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Asset",
+                        modifier = Modifier.weight(1.45f),
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    listOf("PC1", "PC2", "PC3").forEach { col ->
+                        Text(
+                            text = col,
+                            modifier = Modifier.weight(0.75f),
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                HorizontalDivider(color = SubtleBorder, thickness = 0.8.dp)
+
+                sortedRows.forEach { row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = row.shortLabel,
+                            modifier = Modifier
+                                .weight(1.45f)
+                                .padding(start = 4.dp),
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        LoadingHeatCell(value = row.pc1, modifier = Modifier.weight(0.75f))
+                        LoadingHeatCell(value = row.pc2, modifier = Modifier.weight(0.75f))
+                        LoadingHeatCell(value = row.pc3, modifier = Modifier.weight(0.75f))
+                    }
+                }
+            }
+        } else {
+            val sortedRows = remember(rows, selectedView) {
+                rows.sortedByDescending { abs(it.valueFor(selectedView) ?: 0.0) }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(NavySurfaceHigh)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                sortedRows.forEach { row ->
+                    val v = row.valueFor(selectedView)
+                    DivergingLoadingBarRow(label = row.shortLabel, value = v)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadingHeatCell(
+    value: Double?,
+    modifier: Modifier = Modifier
+) {
+    val mag = abs(value ?: 0.0).coerceIn(0.0, 1.0).toFloat()
+    val bgColor = when {
+        value == null -> Color.Transparent
+        value >= 0.0 -> EmeraldUp.copy(alpha = 0.08f + 0.34f * mag)
+        else -> CoralDown.copy(alpha = 0.08f + 0.34f * mag)
+    }
+    val txtColor = when {
+        value == null -> TextSecondary
+        mag >= 0.45f -> TextPrimary
+        else -> TextSecondary
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bgColor)
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = value?.let { String.format("%+.2f", it) } ?: "—",
+            color = txtColor,
+            fontSize = 11.sp,
+            fontWeight = if (mag >= 0.45f) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun DivergingLoadingBarRow(
+    label: String,
+    value: Double?
+) {
+    val v = (value ?: 0.0).coerceIn(-1.0, 1.0)
+    val mag = abs(v).toFloat()
+    val barColor = if (v >= 0.0) EmeraldUp else CoralDown
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.width(86.dp),
+            color = TextPrimary,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        // Diverging bar centered at 0.0
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(14.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(NavyBackground),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left half (negative)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                if (v < 0.0 && mag > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(mag)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
+                            .background(barColor.copy(alpha = 0.85f))
+                    )
+                }
+            }
+            // Center zero tick
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(TextSecondary.copy(alpha = 0.6f))
+            )
+            // Right half (positive)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (v > 0.0 && mag > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(mag)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                            .background(barColor.copy(alpha = 0.85f))
+                    )
+                }
+            }
+        }
+        Text(
+            text = value?.let { String.format("%+.2f", it) } ?: "—",
+            modifier = Modifier.width(42.dp),
+            color = if (mag >= 0.45f) barColor else TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = if (mag >= 0.45f) FontWeight.Bold else FontWeight.Normal,
+            textAlign = TextAlign.End
+        )
     }
 }
 

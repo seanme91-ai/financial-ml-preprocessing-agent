@@ -2387,6 +2387,12 @@ def save_commodity_pca_mobile_json(panels: dict[str, dict[str, Any]], path: Path
             for k in (1, 2, 3)
             if f"PC{k}" in scores_df.columns
         }
+        full_load_mat = pca["loadings"]
+        full_loadings_map = {
+            f"PC{k}": clean_list(full_load_mat[:, k - 1], decimals=3)
+            for k in (1, 2, 3)
+            if k <= full_load_mat.shape[1]
+        }
 
         lat = dyn_df.iloc[-1]
         short_title, desc_title = panel_titles[key]
@@ -2400,6 +2406,8 @@ def save_commodity_pca_mobile_json(panels: dict[str, dict[str, Any]], path: Path
             "pc2_loadings": pc2_map,
             "score_dates": score_dates,
             "scores": scores_map,
+            "full_loading_assets": list(labels),
+            "full_loadings": full_loadings_map,
             "pc_var_exp_pct": [round(float(x), 2) for x in pca["var_exp_pct"][:3]],
             "pc_themes": list(pca["themes"][:3]),
             "latest_ar3": round(float(lat["Absorption_Ratio_Top3"]), 2),
