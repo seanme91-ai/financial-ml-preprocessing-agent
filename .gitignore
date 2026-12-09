@@ -14,10 +14,11 @@ android-app/.idea/
 *.keystore
 *.jks
 
-# Generated processed, exploration & commodity PCA outputs (built fresh on every run & uploaded as Actions artifacts)
+# Generated processed, exploration, commodity PCA & Kondratiev cycle outputs (built fresh on every run & uploaded as Actions artifacts)
 data/processed/
 data/exploration/
 data/commodity_pca/
+data/kondratiev/
 
 # Python caches & virtual environments
 __pycache__/

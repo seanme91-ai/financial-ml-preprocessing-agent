@@ -1,4 +1,4 @@
-name: Daily Financial Data Update, ML Preprocessing, Exploration & Commodity PCA (Agents 1-4)
+name: Daily Financial Data Update, ML Preprocessing, Exploration, Commodity PCA & Kondratiev Cycle (Agents 1-5)
 
 on:
   schedule:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       skip_daily_fetch:
-        description: "Skip Agent 1 daily market fetch (run Agents 2-4 only)"
+        description: "Skip Agent 1 daily market fetch (run Agents 2-5 only)"
         required: false
         default: false
         type: boolean
@@ -26,6 +26,11 @@ on:
         type: boolean
       skip_commodity_pca:
         description: "Skip Agent 4 commodity PCA (Levels, Returns, Ratios, Ratio Returns & Regime)"
+        required: false
+        default: false
+        type: boolean
+      skip_kondratiev:
+        description: "Skip Agent 5 Kondratiev multi-cycle analysis (康波涛动周期)"
         required: false
         default: false
         type: boolean
@@ -123,7 +128,23 @@ jobs:
             python commodity_pca.py --skip-fetch --skip-upload
           fi
 
-      - name: Publish mobile JSON feeds (market_data.json & commodity_pca.json) to data branch
+      - name: "Agent 5: Run Kondratiev & Four-Cycle Nested Analysis (康波涛动周期, 9 tabs + 10 charts)"
+        if: ${{ inputs.skip_kondratiev != true }}
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
+          DEST_SHEET_ID: ${{ secrets.DEST_SHEET_ID }}
+          KONDRATIEV_SHEET_ID: ${{ secrets.KONDRATIEV_SHEET_ID }}
+        run: |
+          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ]; then
+            echo "Running Agent 5 (kondratiev_cycle.py) via Apps Script..."
+            python kondratiev_cycle.py --skip-fetch --backend webapp
+          else
+            echo "::notice::Apps Script secrets not set. Running Agent 5 offline verification."
+            python kondratiev_cycle.py --skip-fetch --skip-upload
+          fi
+
+      - name: Publish mobile JSON feeds (market_data, commodity_pca & kondratiev_cycle) to data branch
         run: |
           TMP_DIR=$(mktemp -d)
           COPIED=0
@@ -133,6 +154,10 @@ jobs:
           fi
           if [ -f data/commodity_pca/commodity_pca.json ]; then
             cp data/commodity_pca/commodity_pca.json "$TMP_DIR/commodity_pca.json"
+            COPIED=1
+          fi
+          if [ -f data/kondratiev/kondratiev_cycle.json ]; then
+            cp data/kondratiev/kondratiev_cycle.json "$TMP_DIR/kondratiev_cycle.json"
             COPIED=1
           fi
           if [ "$COPIED" -eq 0 ]; then
@@ -175,4 +200,14 @@ jobs:
           path: |
             data/commodity_pca/*.csv
             data/commodity_pca/commodity_pca.json
+          retention-days: 14
+
+      - name: Upload Kondratiev multi-cycle outputs (Agent 5)
+        if: ${{ inputs.skip_kondratiev != true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: kondratiev-cycle-outputs
+          path: |
+            data/kondratiev/*.csv
+            data/kondratiev/kondratiev_cycle.json
           retention-days: 14
