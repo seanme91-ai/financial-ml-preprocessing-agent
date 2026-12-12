@@ -506,6 +506,8 @@ def run_full_pca(
     dates: pd.Series,
     cols: list[str],
     pa_sims: int = 200,
+    asset_mean: np.ndarray | None = None,
+    asset_std: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Perform standardized correlation-matrix PCA with deterministic sign orientation & RMT diagnostics."""
     n, p = Z.shape
@@ -518,11 +520,21 @@ def run_full_pca(
 
     # Deterministic economic sign orientation:
     # PC1 oriented so S&P 500 has positive loading (Global Risk-On);
-    # PC2..p oriented so largest absolute loading is positive.
+    # PC2 oriented so US 10Y Yield has positive loading (Rising Rates / Inflation / Duration Sell-Off);
+    # PC3..p oriented so largest absolute loading is positive.
     sp_idx = cols.index("ret1d_sp500") if "ret1d_sp500" in cols else 0
     if evecs[sp_idx, 0] < 0:
         evecs[:, 0] *= -1.0
-    for k in range(1, p):
+    if p > 1:
+        if "chg1d_us10y" in cols:
+            r_idx = cols.index("chg1d_us10y")
+            if evecs[r_idx, 1] < 0:
+                evecs[:, 1] *= -1.0
+        else:
+            dom = int(np.argmax(np.abs(evecs[:, 1])))
+            if evecs[dom, 1] < 0:
+                evecs[:, 1] *= -1.0
+    for k in range(2, p):
         dom = int(np.argmax(np.abs(evecs[:, k])))
         if evecs[dom, k] < 0:
             evecs[:, k] *= -1.0
@@ -558,6 +570,8 @@ def run_full_pca(
     scores_df = pd.DataFrame({"Date": dates.values})
     for k in range(n_scores):
         scores_df[f"PC{k + 1}"] = std_scores[:, k]
+    for k in range(min(3, p)):
+        scores_df[f"PC{k + 1}_CumLevel"] = np.cumsum(std_scores[:, k])
 
     themes = [infer_factor_theme(loadings[:, k], cols) for k in range(p)]
 
@@ -584,6 +598,8 @@ def run_full_pca(
         "ar5": float(100.0 * cum_var[min(4, p - 1)]),
         "themes": themes,
         "scores_df": scores_df,
+        "asset_mean": asset_mean if asset_mean is not None else np.zeros(p, dtype=np.float64),
+        "asset_std": asset_std if asset_std is not None else np.ones(p, dtype=np.float64),
     }
 
 
@@ -1761,6 +1777,31 @@ def build_pca_overview_sheet(cols: list[str], pca_res: dict[str, Any]) -> list[l
             + [fmt_num(contrib[i, k], 2) for k in range(n_ev)]
         )
 
+    rows.append([])
+    # SECTION 5: Asset Scaling Parameters for Downstream Factor Return Reconstruction (Agent 6)
+    a_mean = pca_res.get("asset_mean", np.zeros(p))
+    a_std = pca_res.get("asset_std", np.ones(p))
+    rows.append(["SECTION 5: ASSET SCALING PARAMETERS FOR RETURN RECONSTRUCTION (R_hat = mu + sigma * (L1*PC1 + L2*PC2))"])
+    rows.append(["Asset", "Slug", "Feature_Col", "Asset_Class", "Unit_Type", "Daily_Mean", "Daily_Std", "Ann_Vol_or_Std", "L1_Loading", "L2_Loading", "R2_PC1_PC2"])
+    for i, col in enumerate(cols):
+        unit_t = "Yield_Diff_PctPts" if col.startswith("chg1d_") else "Log_Return"
+        r2_12 = float(loadings[i, 0] ** 2 + loadings[i, 1] ** 2)
+        rows.append(
+            [
+                asset_name(col),
+                asset_slug(col),
+                col,
+                asset_class(col),
+                unit_t,
+                fmt_num(a_mean[i], 7),
+                fmt_num(a_std[i], 7),
+                fmt_num(a_std[i] * math.sqrt(252.0), 5),
+                fmt_num(loadings[i, 0], 5),
+                fmt_num(loadings[i, 1], 5),
+                fmt_num(r2_12, 4),
+            ]
+        )
+
     return normalize_rect(rows)
 
 
@@ -2718,12 +2759,12 @@ def build_chart_specs(
         }
     )
 
-    # Bonus contextual chart directly beside PCA_Scores_TimeSeries data (Cols M+)
+    # Bonus contextual chart directly beside PCA_Scores_TimeSeries data (Cols P+)
     charts.append(
         {
             "target_tab": "PCA_Scores_TimeSeries",
             "anchor_row": 1,
-            "anchor_col": 12,
+            "anchor_col": 15,
             "width": 680,
             "height": 400,
             "title": "Cumulative Standardized Macro PCA Scores (PC1 Risk-On, PC2 US Rates, PC3 Asia/China)",
@@ -3558,7 +3599,7 @@ def main() -> None:
     core_df = ml_df.loc[ml_df["is_core_ml_ready"] == 1, ["Date"] + daily_35_cols].dropna().reset_index(drop=True)
     dates = core_df["Date"]
     X_raw = core_df[daily_35_cols].to_numpy(dtype=np.float64)
-    Z, _, _ = standardize_matrix(X_raw)
+    Z, asset_mean, asset_std = standardize_matrix(X_raw)
     print(
         f"  Primary universe: {len(daily_35_cols)} daily multi-asset series x {len(core_df):,} trading days "
         f"({dates.iloc[0]} to {dates.iloc[-1]})"
@@ -3566,7 +3607,7 @@ def main() -> None:
 
     # 1. Full-Sample PCA
     print(f"[3/7] Running Full-Sample PCA + Horn Parallel Analysis ({args.pa_sims} reps) + Marchenko-Pastur RMT...")
-    pca_res = run_full_pca(Z, dates, daily_35_cols, pa_sims=args.pa_sims)
+    pca_res = run_full_pca(Z, dates, daily_35_cols, pa_sims=args.pa_sims, asset_mean=asset_mean, asset_std=asset_std)
     print(
         f"  PC1={pca_res['ar1']:.2f}%, Top-3={pca_res['ar3']:.2f}%, Top-5={pca_res['ar5']:.2f}% | "
         f"PA95={pca_res['pa_k']}, MP={pca_res['mp_k']}, Kaiser={pca_res['kaiser_k']}, EffRank={pca_res['eff_rank']:.2f}"

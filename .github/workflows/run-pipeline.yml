@@ -1,4 +1,4 @@
-name: Daily Financial Data Update, ML Preprocessing, Exploration, Commodity PCA & Kondratiev Cycle (Agents 1-5)
+name: Daily Financial Data Update, ML Preprocessing, Exploration, Commodity PCA, Kondratiev & Macro-PCA (Agents 1-6)
 
 on:
   schedule:
@@ -31,6 +31,11 @@ on:
         type: boolean
       skip_kondratiev:
         description: "Skip Agent 5 Kondratiev multi-cycle analysis (康波涛动周期)"
+        required: false
+        default: false
+        type: boolean
+      skip_macro_pca:
+        description: "Skip Agent 6 Macro-PCA factor regression & cross-asset forecast"
         required: false
         default: false
         type: boolean
@@ -144,7 +149,24 @@ jobs:
             python kondratiev_cycle.py --skip-fetch --skip-upload
           fi
 
-      - name: Publish mobile JSON feeds (market_data, commodity_pca & kondratiev_cycle) to data branch
+      - name: "Agent 6: Run Macro-PCA Factor Regression & Cross-Asset Return Forecast (7 tabs + 8 charts)"
+        if: ${{ inputs.skip_macro_pca != true }}
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
+          DEST_SHEET_ID: ${{ secrets.DEST_SHEET_ID }}
+          EXPLORATION_SHEET_ID: ${{ secrets.EXPLORATION_SHEET_ID }}
+          MACRO_PCA_SHEET_ID: ${{ secrets.MACRO_PCA_SHEET_ID }}
+        run: |
+          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ]; then
+            echo "Running Agent 6 (macro_pca_regression.py) via Apps Script..."
+            python macro_pca_regression.py --skip-fetch --backend webapp
+          else
+            echo "::notice::Apps Script secrets not set. Running Agent 6 offline verification."
+            python macro_pca_regression.py --skip-fetch --skip-upload
+          fi
+
+      - name: Publish mobile JSON feeds (market_data, commodity_pca, kondratiev_cycle & macro_pca) to data branch
         run: |
           TMP_DIR=$(mktemp -d)
           COPIED=0
@@ -158,6 +180,10 @@ jobs:
           fi
           if [ -f data/kondratiev/kondratiev_cycle.json ]; then
             cp data/kondratiev/kondratiev_cycle.json "$TMP_DIR/kondratiev_cycle.json"
+            COPIED=1
+          fi
+          if [ -f data/macro_pca/macro_pca.json ]; then
+            cp data/macro_pca/macro_pca.json "$TMP_DIR/macro_pca.json"
             COPIED=1
           fi
           if [ "$COPIED" -eq 0 ]; then
@@ -210,4 +236,14 @@ jobs:
           path: |
             data/kondratiev/*.csv
             data/kondratiev/kondratiev_cycle.json
+          retention-days: 14
+
+      - name: Upload Macro-PCA regression & forecast outputs (Agent 6)
+        if: ${{ inputs.skip_macro_pca != true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macro-pca-outputs
+          path: |
+            data/macro_pca/*.csv
+            data/macro_pca/macro_pca.json
           retention-days: 14

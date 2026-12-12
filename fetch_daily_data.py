@@ -1,16 +1,18 @@
 """
-Daily Financial Market Data Fetcher & Google Sheet Appender (Agent 1).
+Daily Financial Market & US Macro Data Fetcher & Google Sheet Appender (Agent 1).
 
-Fetches strict settled closing prices, yields, and central bank policy rates
+Fetches strict settled closing prices, yields, central bank policy rates, and
+14 US macroeconomic FRED series (BOPTEXP, BOPTIMP, BOPGSTB, MTSO133FMS, MTSR133FMS,
+MTSDS133FMS, GDP, GDPC1, CPIAUCSL, PPIACO, DFII10, REAINTRATREARAT10Y, M2SL, PNFI)
 for the previous completed trading day (Monday-Friday, zero intraday leakage)
-across all 49 global multi-asset series from official/free feeds (Yahoo Finance,
-US Treasury, NY Fed, ECB, BIS, HKMA, CFETS/PBOC, ChinaBond, MAS) and appends a
+across all 63 global multi-asset & macro series from official/free feeds (Yahoo Finance,
+US Treasury, NY Fed, ECB, BIS, HKMA, CFETS/PBOC, ChinaBond, MAS, FRED) and appends a
 single daily row (stamped with that trading date, with chronological/duplicate
 guard) to the 'Financial Data Updates' source Google Sheet.
 
-Automatically detects if newly configured Yahoo Finance series are missing from
-the source Google Sheet header row, downloads their full historical closes, and
-backfills the expanded columns in-place before appending the latest daily row.
+Automatically detects if newly configured Yahoo Finance or FRED series are missing from
+the source Google Sheet header row, downloads their full historical series, and
+backfills the expanded columns in-place (strictly causally) before appending the latest daily row.
 
 Scheduled Tue-Sat at 09:00 Asia/Singapore (01:00 UTC), after Mon-Fri US markets settle.
 
@@ -23,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import io
 import json
@@ -103,6 +106,24 @@ YF_TICKER_MAP: dict[str, str] = {
     "USD/MYR": "MYR=X",
 }
 
+# Official FRED US macroeconomic & real-rate series: col_name -> (fred_id, freq, decimals)
+FRED_SERIES_MAP: dict[str, tuple[str, str, int]] = {
+    "US Exports (BOPTEXP, M USD)": ("BOPTEXP", "M", 1),
+    "US Imports (BOPTIMP, M USD)": ("BOPTIMP", "M", 1),
+    "US Trade Balance (BOPGSTB, M USD)": ("BOPGSTB", "M", 1),
+    "US Fed Outlays (MTSO133FMS, M USD)": ("MTSO133FMS", "M", 2),
+    "US Fed Receipts (MTSR133FMS, M USD)": ("MTSR133FMS", "M", 2),
+    "US Fed Surplus/Deficit (MTSDS133FMS, M USD)": ("MTSDS133FMS", "M", 2),
+    "US Nominal GDP (GDP, B USD)": ("GDP", "Q", 3),
+    "US Real GDP (GDPC1, B 2017 USD)": ("GDPC1", "Q", 3),
+    "US CPI (CPIAUCSL, Index)": ("CPIAUCSL", "M", 3),
+    "US PPI All Comm (PPIACO, Index)": ("PPIACO", "M", 3),
+    "US 10Y TIPS Real Yield (DFII10, pct)": ("DFII10", "D", 2),
+    "US 10Y Real Rate (REAINTRATREARAT10Y, pct)": ("REAINTRATREARAT10Y", "M", 4),
+    "US M2 Money Stock (M2SL, B USD)": ("M2SL", "M", 1),
+    "US Nonres CapEx (PNFI, B USD)": ("PNFI", "Q", 3),
+}
+
 # Preferred insertion anchor (insert new column immediately after anchor if missing from Sheet1)
 NEW_COL_ANCHORS: dict[str, str] = {
     "RBOB Gasoline (USD/gal)": "Natural Gas (USD/MMBtu)",
@@ -110,6 +131,20 @@ NEW_COL_ANCHORS: dict[str, str] = {
     "Soybean Oil (USc/lb)": "Soybeans (USc/bu)",
     "Soybean Meal (USD/st)": "Soybean Oil (USc/lb)",
     "USD/MYR": "USD/SGD",
+    "US Exports (BOPTEXP, M USD)": "China 10Y Yield (pct)",
+    "US Imports (BOPTIMP, M USD)": "US Exports (BOPTEXP, M USD)",
+    "US Trade Balance (BOPGSTB, M USD)": "US Imports (BOPTIMP, M USD)",
+    "US Fed Outlays (MTSO133FMS, M USD)": "US Trade Balance (BOPGSTB, M USD)",
+    "US Fed Receipts (MTSR133FMS, M USD)": "US Fed Outlays (MTSO133FMS, M USD)",
+    "US Fed Surplus/Deficit (MTSDS133FMS, M USD)": "US Fed Receipts (MTSR133FMS, M USD)",
+    "US Nominal GDP (GDP, B USD)": "US Fed Surplus/Deficit (MTSDS133FMS, M USD)",
+    "US Real GDP (GDPC1, B 2017 USD)": "US Nominal GDP (GDP, B USD)",
+    "US CPI (CPIAUCSL, Index)": "US Real GDP (GDPC1, B 2017 USD)",
+    "US PPI All Comm (PPIACO, Index)": "US CPI (CPIAUCSL, Index)",
+    "US 10Y TIPS Real Yield (DFII10, pct)": "US PPI All Comm (PPIACO, Index)",
+    "US 10Y Real Rate (REAINTRATREARAT10Y, pct)": "US 10Y TIPS Real Yield (DFII10, pct)",
+    "US M2 Money Stock (M2SL, B USD)": "US 10Y Real Rate (REAINTRATREARAT10Y, pct)",
+    "US Nonres CapEx (PNFI, B USD)": "US M2 Money Stock (M2SL, B USD)",
 }
 
 DECIMALS_MAP: dict[str, int] = {
@@ -122,6 +157,7 @@ DECIMALS_MAP: dict[str, int] = {
     "USD/CNY": 4,
     "USD/SGD": 4,
     "USD/MYR": 4,
+    **{col: dec for col, (_, _, dec) in FRED_SERIES_MAP.items()},
 }
 
 
@@ -409,8 +445,115 @@ def fetch_cnbc_us_yields_fallback() -> dict[str, float]:
     return out
 
 
+def download_fred_series_points(
+    fred_id: str,
+    max_retries: int = 4,
+    timeout: int = 25,
+) -> list[tuple[date, float]]:
+    """Download an official FRED series via fredgraph.csv (default urllib UA avoids WAF tarpit)."""
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fred_id}"
+    last_exc: Exception | None = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                txt = resp.read().decode("utf-8", errors="replace")
+            pts: list[tuple[date, float]] = []
+            reader = csv.reader(io.StringIO(txt))
+            next(reader, None)  # skip header
+            for row in reader:
+                if len(row) < 2:
+                    continue
+                raw_dt = row[0].strip()
+                fv = safe_float(row[1])
+                if fv is None or not raw_dt:
+                    continue
+                try:
+                    pts.append((date.fromisoformat(raw_dt[:10]), fv))
+                except ValueError:
+                    continue
+            if not pts:
+                raise RuntimeError(f"FRED {fred_id} returned 0 valid observations")
+            pts.sort(key=lambda x: x[0])
+            return pts
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_retries:
+                time.sleep(2.0 * attempt)
+    raise RuntimeError(f"FRED {fred_id} download failed after {max_retries} attempts: {last_exc}") from last_exc
+
+
+def fetch_fred_all(target_date: date) -> tuple[dict[str, float], list[str]]:
+    """Fetch latest strictly causal observation (obs_date <= target_date) for all configured FRED series."""
+    out: dict[str, float] = {}
+    warns: list[str] = []
+
+    def _one(item: tuple[str, tuple[str, str, int]]) -> tuple[str, float | None, str | None]:
+        col, (fid, _, _) = item
+        try:
+            pts = download_fred_series_points(fid)
+            dates_only = [p[0] for p in pts]
+            idx = bisect.bisect_right(dates_only, target_date) - 1
+            if idx >= 0:
+                return col, pts[idx][1], None
+            return col, None, f"FRED_{fid}: no observation <= {target_date.isoformat()}"
+        except Exception as exc:
+            return col, None, f"FRED_{fid}: {exc}"
+
+    # Gentle concurrency (2 workers) prevents FRED edge rate-limiting/timeouts
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        for col, val, err in ex.map(_one, FRED_SERIES_MAP.items()):
+            if val is not None:
+                out[col] = val
+            if err:
+                warns.append(err)
+    return out, warns
+
+
+def fetch_fred_history(cols: list[str], target_dates: list[str]) -> dict[str, dict[str, float]]:
+    """Download full historical FRED series and strictly causally align onto target_dates (obs_date <= d)."""
+    history: dict[str, dict[str, float]] = {c: {} for c in cols}
+    parsed_targets: list[tuple[str, date]] = []
+    for ds in target_dates:
+        try:
+            parsed_targets.append((ds, date.fromisoformat(ds[:10])))
+        except ValueError:
+            continue
+
+    def _one(col: str) -> tuple[str, dict[str, float], str | None]:
+        fid, freq, _ = FRED_SERIES_MAP[col]
+        try:
+            pts = download_fred_series_points(fid)
+            dates_only = [p[0] for p in pts]
+            exact_map = {p[0]: p[1] for p in pts}
+            col_hist: dict[str, float] = {}
+            for i_row, (ds, dt_val) in enumerate(parsed_targets):
+                if freq == "D":
+                    if dt_val in exact_map:
+                        col_hist[ds] = exact_map[dt_val]
+                    elif i_row == 0:
+                        # Seed very first row causally if initial date is a US bond holiday (e.g. Thanksgiving)
+                        idx = bisect.bisect_right(dates_only, dt_val) - 1
+                        if idx >= 0:
+                            col_hist[ds] = pts[idx][1]
+                else:
+                    idx = bisect.bisect_right(dates_only, dt_val) - 1
+                    if idx >= 0:
+                        col_hist[ds] = pts[idx][1]
+            return col, col_hist, None
+        except Exception as exc:
+            return col, {}, str(exc)
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        for col, col_hist, err in ex.map(_one, cols):
+            if err:
+                print(f"  [WARN] Historical FRED fetch failed for {col}: {err}", flush=True)
+            else:
+                history[col] = col_hist
+    return history
+
+
 def fetch_all_market_data(target_date: date) -> tuple[dict[str, float], list[str], str]:
-    """Fetch strict settled closes on or before target_date for all 49 financial series in parallel."""
+    """Fetch strict settled closes on or before target_date for all 63 financial & US macro series."""
     values: dict[str, float] = {}
     warnings: list[str] = []
     fed_note = ""
@@ -445,6 +588,11 @@ def fetch_all_market_data(target_date: date) -> tuple[dict[str, float], list[str
                     values.update(res)
             except Exception as exc:
                 warnings.append(f"{name}: {exc}")
+
+    # 3. Official US Macroeconomic & Real-Rate FRED series (14 series)
+    fred_vals, fred_warns = fetch_fred_all(target_date)
+    values.update(fred_vals)
+    warnings.extend(fred_warns)
 
     # Fallbacks for US yields if Treasury CSV failed
     if "US 10Y Yield (pct)" not in values and "_TNX" in yf_vals:
@@ -687,8 +835,10 @@ def ensure_sheet_columns_backfilled(
     tail_rows: list[list[str]],
     dry_run: bool,
 ) -> tuple[list[str], list[list[str]]]:
-    """If configured Yahoo Finance columns are missing from Sheet1, backfill their full history in-place."""
-    missing = [c for c in YF_TICKER_MAP if c not in headers]
+    """If configured Yahoo Finance or FRED columns are missing from Sheet1, backfill their full history in-place."""
+    missing_yf = [c for c in YF_TICKER_MAP if c not in headers]
+    missing_fred = [c for c in FRED_SERIES_MAP if c not in headers]
+    missing = missing_yf + missing_fred
     if not missing:
         return headers, tail_rows
 
@@ -708,7 +858,7 @@ def ensure_sheet_columns_backfilled(
     # 1. Fetch all existing rows from source sheet via Apps Script
     all_rows: list[list[str]] = []
     start_row = 1
-    chunk_rows = 1500
+    chunk_rows = 1200
     while True:
         resp = call_apps_script(
             {
@@ -738,10 +888,15 @@ def ensure_sheet_columns_backfilled(
     min_dt = date.fromisoformat(min(valid_dates)) - timedelta(days=10)
     max_dt = date.fromisoformat(max(valid_dates)) + timedelta(days=2)
 
-    print(f"  [MIGRATE] Downloading full historical closes for {missing} ({min_dt} .. {max_dt})...", flush=True)
-    hist = fetch_yfinance_history(missing, min_dt.isoformat(), max_dt.isoformat())
+    hist: dict[str, dict[str, float]] = {}
+    if missing_yf:
+        print(f"  [MIGRATE] Downloading full Yahoo Finance history for {missing_yf} ({min_dt} .. {max_dt})...", flush=True)
+        hist.update(fetch_yfinance_history(missing_yf, min_dt.isoformat(), max_dt.isoformat()))
+    if missing_fred:
+        print(f"  [MIGRATE] Downloading full FRED macro history for {len(missing_fred)} US series...", flush=True)
+        hist.update(fetch_fred_history(missing_fred, valid_dates))
     for c in missing:
-        print(f"    {c:26s}: {len(hist[c]):5d} historical closes", flush=True)
+        print(f"    {c:42s}: {len(hist.get(c, {})):5d} historical obs", flush=True)
 
     # 2. Rebuild aligned rows with newly backfilled columns
     old_idx = {h: i for i, h in enumerate(orig_headers)}
@@ -773,7 +928,7 @@ def ensure_sheet_columns_backfilled(
             "cols": n_cols,
         }
     )
-    write_chunk_size = 1000
+    write_chunk_size = 700
     for st in range(0, n_rows, write_chunk_size):
         ed = min(st + write_chunk_size, n_rows)
         call_apps_script(
@@ -803,6 +958,54 @@ def ensure_sheet_columns_backfilled(
     return new_headers, new_tail
 
 
+def backfill_local_raw_csv(raw_csv: Path) -> None:
+    """Backfill any missing configured Yahoo Finance or FRED columns directly into local financial_data_raw.csv."""
+    with raw_csv.open("r", encoding="utf-8", newline="") as f:
+        all_rows = list(csv.reader(f))
+    if len(all_rows) < 2:
+        raise RuntimeError(f"Local CSV {raw_csv} has insufficient rows.")
+    orig_headers = all_rows[0]
+    data_rows = all_rows[1:]
+    missing_yf = [c for c in YF_TICKER_MAP if c not in orig_headers]
+    missing_fred = [c for c in FRED_SERIES_MAP if c not in orig_headers]
+    missing = missing_yf + missing_fred
+    if not missing:
+        print(f"[Agent 1] Local CSV {raw_csv.name} already has all {len(orig_headers)} columns.")
+        return
+
+    print(f"[Agent 1] Backfilling {len(missing)} column(s) into local {raw_csv.name}...")
+    new_headers = compute_expanded_headers(orig_headers, missing)
+    valid_dates = [str(r[0]).strip() for r in data_rows if r and str(r[0]).strip()]
+    min_dt = date.fromisoformat(min(valid_dates)) - timedelta(days=10)
+    max_dt = date.fromisoformat(max(valid_dates)) + timedelta(days=2)
+
+    hist: dict[str, dict[str, float]] = {}
+    if missing_yf:
+        hist.update(fetch_yfinance_history(missing_yf, min_dt.isoformat(), max_dt.isoformat()))
+    if missing_fred:
+        hist.update(fetch_fred_history(missing_fred, valid_dates))
+    for c in missing:
+        print(f"  {c:44s}: {len(hist.get(c, {})):5d} obs", flush=True)
+
+    old_idx = {h: i for i, h in enumerate(orig_headers)}
+    rebuilt: list[list[Any]] = [new_headers]
+    for r in data_rows:
+        dt_str = str(r[0]).strip() if r else ""
+        new_r: list[Any] = []
+        for h in new_headers:
+            if h in old_idx:
+                new_r.append(r[old_idx[h]] if old_idx[h] < len(r) else "")
+            else:
+                v = hist.get(h, {}).get(dt_str)
+                new_r.append(format_value(h, v) if v is not None else "")
+        rebuilt.append(new_r)
+
+    with raw_csv.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerows(rebuilt)
+    print(f"[DONE] Updated {raw_csv} -> {len(rebuilt)-1} rows x {len(new_headers)} cols.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Daily Financial Market Data Updater (Agent 1)")
     parser.add_argument("--source-id", default=os.environ.get("SOURCE_SHEET_ID", ""), help="Source Google Sheet ID")
@@ -811,11 +1014,20 @@ def main() -> None:
     parser.add_argument("--date", default="", help="Override settled trading date YYYY-MM-DD (default: previous completed Mon-Fri)")
     parser.add_argument("--dry-run", action="store_true", help="Fetch and print row without appending to Google Sheet")
     parser.add_argument(
+        "--backfill-local-csv",
+        action="store_true",
+        help="Backfill any missing Yahoo Finance / FRED columns into local --fallback-csv and exit",
+    )
+    parser.add_argument(
         "--fallback-csv",
         default=str(BASE_DIR / "data" / "raw" / "financial_data_raw.csv"),
         help="Local raw CSV used only when --dry-run has no sheet credentials",
     )
     args = parser.parse_args()
+
+    if args.backfill_local_csv:
+        backfill_local_raw_csv(Path(args.fallback_csv))
+        return
 
     today_sgt = datetime.now(SGT).date()
     target_date = date.fromisoformat(args.date.strip()) if args.date.strip() else last_completed_trading_day(today_sgt)
@@ -846,7 +1058,7 @@ def main() -> None:
         print(f"  [SKIP] Latest recorded date ({last_date}) is already >= target trading date ({target_str}). Nothing to append.")
         return
 
-    print(f"  Fetching strict settled closes (<= {target_str}) from Yahoo Finance, US Treasury, NY Fed, ECB, BIS, HKMA, CFETS, ChinaBond, MAS...")
+    print(f"  Fetching strict settled closes (<= {target_str}) from Yahoo Finance, US Treasury, NY Fed, ECB, BIS, HKMA, CFETS, ChinaBond, MAS, FRED...")
     fetched, warnings, fed_note = fetch_all_market_data(target_date)
     print(f"  Settled series fetched: {len(fetched)} / {len(headers) - 2}")
     if warnings:

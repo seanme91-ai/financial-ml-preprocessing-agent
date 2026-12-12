@@ -70,6 +70,7 @@ RATE_MARKET_COLS = [
     "US 2Y Yield (pct)",
     "US 10Y Yield (pct)",
     "US 30Y Yield (pct)",
+    "US 10Y TIPS Real Yield (DFII10, pct)",
     "SG SORA (pct)",
     "SG 10Y Yield (pct)",
     "HK 1M HIBOR (pct)",
@@ -77,6 +78,29 @@ RATE_MARKET_COLS = [
 ]
 
 ALL_RATE_COLS = RATE_MARKET_COLS + RATE_POLICY_COLS
+
+# Monthly/quarterly US macroeconomic FRED series (step-filled causally post-inception)
+MACRO_STEP_POS_COLS = [
+    "US Exports (BOPTEXP, M USD)",
+    "US Imports (BOPTIMP, M USD)",
+    "US Fed Outlays (MTSO133FMS, M USD)",
+    "US Fed Receipts (MTSR133FMS, M USD)",
+    "US Nominal GDP (GDP, B USD)",
+    "US Real GDP (GDPC1, B 2017 USD)",
+    "US CPI (CPIAUCSL, Index)",
+    "US PPI All Comm (PPIACO, Index)",
+    "US M2 Money Stock (M2SL, B USD)",
+    "US Nonres CapEx (PNFI, B USD)",
+]
+
+MACRO_STEP_SIGNED_COLS = [
+    "US Trade Balance (BOPGSTB, M USD)",
+    "US Fed Surplus/Deficit (MTSDS133FMS, M USD)",
+    "US 10Y Real Rate (REAINTRATREARAT10Y, pct)",
+]
+
+MACRO_STEP_COLS = MACRO_STEP_POS_COLS + MACRO_STEP_SIGNED_COLS
+DIFF_TRANSFORM_COLS = ALL_RATE_COLS + MACRO_STEP_SIGNED_COLS
 
 # Short, clean ML column slugs for every raw asset
 ASSET_SLUGS: dict[str, str] = {
@@ -129,6 +153,20 @@ ASSET_SLUGS: dict[str, str] = {
     "China 1Y LPR (pct)": "cn_lpr1y",
     "China 5Y LPR (pct)": "cn_lpr5y",
     "China 10Y Yield (pct)": "cn10y",
+    "US Exports (BOPTEXP, M USD)": "us_boptexp",
+    "US Imports (BOPTIMP, M USD)": "us_boptimp",
+    "US Trade Balance (BOPGSTB, M USD)": "us_bopgstb",
+    "US Fed Outlays (MTSO133FMS, M USD)": "us_mtso133fms",
+    "US Fed Receipts (MTSR133FMS, M USD)": "us_mtsr133fms",
+    "US Fed Surplus/Deficit (MTSDS133FMS, M USD)": "us_mtsds133fms",
+    "US Nominal GDP (GDP, B USD)": "us_gdp",
+    "US Real GDP (GDPC1, B 2017 USD)": "us_gdpc1",
+    "US CPI (CPIAUCSL, Index)": "us_cpiaucsl",
+    "US PPI All Comm (PPIACO, Index)": "us_ppiaco",
+    "US 10Y TIPS Real Yield (DFII10, pct)": "us_dfii10",
+    "US 10Y Real Rate (REAINTRATREARAT10Y, pct)": "us_reaintratrearat10y",
+    "US M2 Money Stock (M2SL, B USD)": "us_m2sl",
+    "US Nonres CapEx (PNFI, B USD)": "us_pnfi",
 }
 
 ASSET_CATEGORIES: dict[str, str] = {
@@ -181,6 +219,20 @@ ASSET_CATEGORIES: dict[str, str] = {
     "China 1Y LPR (pct)": "Central Bank Policy Rate",
     "China 5Y LPR (pct)": "Central Bank Policy Rate",
     "China 10Y Yield (pct)": "Sovereign Yield",
+    "US Exports (BOPTEXP, M USD)": "US Macro Trade (Monthly Step)",
+    "US Imports (BOPTIMP, M USD)": "US Macro Trade (Monthly Step)",
+    "US Trade Balance (BOPGSTB, M USD)": "US Macro Trade (Monthly Step)",
+    "US Fed Outlays (MTSO133FMS, M USD)": "US Macro Fiscal (Monthly NSA Step)",
+    "US Fed Receipts (MTSR133FMS, M USD)": "US Macro Fiscal (Monthly NSA Step)",
+    "US Fed Surplus/Deficit (MTSDS133FMS, M USD)": "US Macro Fiscal (Monthly NSA Step)",
+    "US Nominal GDP (GDP, B USD)": "US Macro Output (Quarterly Step)",
+    "US Real GDP (GDPC1, B 2017 USD)": "US Macro Output (Quarterly Step)",
+    "US CPI (CPIAUCSL, Index)": "US Macro Inflation (Monthly Step)",
+    "US PPI All Comm (PPIACO, Index)": "US Macro Inflation (Monthly Step)",
+    "US 10Y TIPS Real Yield (DFII10, pct)": "US Real Sovereign Yield (Daily)",
+    "US 10Y Real Rate (REAINTRATREARAT10Y, pct)": "US Real Rate Model (Monthly Step)",
+    "US M2 Money Stock (M2SL, B USD)": "US Macro Liquidity (Monthly Step)",
+    "US Nonres CapEx (PNFI, B USD)": "US Macro CapEx (Quarterly Step)",
 }
 
 # Verified 2008 August DD/MM vs MM/DD date-swap corrupted dates in EUR/USD and USD/JPY
@@ -727,8 +779,8 @@ def audit_and_clean(
             continue
 
         before_na_post = int(s.iloc[first_valid:].isna().sum())
-        if col in RATE_POLICY_COLS:
-            # Stepped central bank policy rates remain valid across bank holidays indefinitely
+        if col in RATE_POLICY_COLS or col in MACRO_STEP_COLS:
+            # Stepped central bank policy rates & monthly/quarterly macro series remain valid until next release
             filled_post = s.iloc[first_valid:].ffill()
         else:
             # Traded markets: bounded causal forward-fill up to 6 weekdays (bridges all global holidays incl. Golden Week)
@@ -782,7 +834,11 @@ def audit_and_clean(
                 "Imputation_Rule": (
                     "Policy rate causal ffill (no backfill)"
                     if col in RATE_POLICY_COLS
-                    else f"Causal ffill limit={TRADED_FFILL_LIMIT}d (no backfill)"
+                    else (
+                        "Macro step causal ffill (no backfill)"
+                        if col in MACRO_STEP_COLS
+                        else f"Causal ffill limit={TRADED_FFILL_LIMIT}d (no backfill)"
+                    )
                 ),
             }
         )
@@ -815,10 +871,46 @@ def audit_and_clean(
     return clean_df, col_audit_df, anomaly_log, exec_meta
 
 
+def causal_monthly_ttm_sum(date_series: pd.Series, series: pd.Series) -> pd.Series:
+    """
+    Compute strictly causal trailing 12-month (TTM) sum for a monthly-stepped series
+    aligned on a daily weekday grid (e.g. NSA US Federal Outlays/Receipts/Surplus).
+    For any day in calendar month m, sums the current month's value plus the latest
+    observed values of the 11 immediately preceding calendar months (zero lookahead).
+    """
+    ym = date_series.astype(str).str.slice(0, 7)
+    vals = series.to_numpy(dtype="float64")
+    ym_arr = ym.to_numpy()
+    out = np.full(len(vals), np.nan, dtype="float64")
+
+    # Track completed prior months in chronological order
+    completed_months: list[tuple[str, float]] = []
+    cur_ym = ""
+    cur_val = np.nan
+
+    for i in range(len(vals)):
+        m = ym_arr[i]
+        v = vals[i]
+        if m != cur_ym:
+            if cur_ym and np.isfinite(cur_val):
+                completed_months.append((cur_ym, cur_val))
+            cur_ym = m
+            cur_val = v if np.isfinite(v) else np.nan
+        elif np.isfinite(v):
+            cur_val = v
+
+        if np.isfinite(cur_val) and len(completed_months) >= 11:
+            prior_11 = sum(x[1] for x in completed_months[-11:])
+            out[i] = prior_11 + cur_val
+
+    return pd.Series(out, index=series.index, dtype="float64")
+
+
 def engineer_cross_asset_ratios(clean_df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]]]:
     """
-    Engineer 55 economically meaningful cross-asset price ratios, refining/crush spreads,
-    FX-adjusted equity ratios, FX crosses, and macro yield/rate spreads. All price ratios guarded against <= 0.
+    Engineer economically meaningful cross-asset price ratios, refining/crush spreads,
+    FX-adjusted equity ratios, FX crosses, macro yield/rate spreads, and US macroeconomic
+    fiscal/trade/liquidity/inflation ratios. All price ratios guarded against <= 0.
     """
     print("[3/6] Engineering cross-asset ratios, refining/crush spreads, USD-adjusted equity ratios & FX crosses")
     d = clean_df
@@ -919,6 +1011,102 @@ def engineer_cross_asset_ratios(clean_df: pd.DataFrame) -> tuple[pd.DataFrame, l
     add_ratio("SGD_CNY_Cross", safe_pos_ratio(d["USD/CNY"], d["USD/SGD"]), "Macro Curves & FX Crosses", "USD/CNY / USD/SGD", "Synthetic SGD/CNY cross rate (ASEAN MAS NEER hub vs China currency)", "Ratio")
     add_ratio("SGD_MYR_Cross", safe_pos_ratio(d["USD/MYR"], d["USD/SGD"]), "Macro Curves & FX Crosses", "USD/MYR / USD/SGD", "Synthetic SGD/MYR cross rate (Singapore-Malaysia ASEAN trade & capital corridor)", "Ratio")
 
+    # 7. US Macroeconomic Liquidity, Fiscal, Trade, CapEx & Real-Rate Ratios (9)
+    if "US Exports (BOPTEXP, M USD)" in d.columns and "US Imports (BOPTIMP, M USD)" in d.columns:
+        add_ratio(
+            "US_Exports_Imports_Ratio",
+            safe_pos_ratio(d["US Exports (BOPTEXP, M USD)"], d["US Imports (BOPTIMP, M USD)"]),
+            "US Macro Fundamentals",
+            "BOPTEXP / BOPTIMP",
+            "US external goods & services export-to-import coverage ratio",
+            "Ratio",
+        )
+    if "US Trade Balance (BOPGSTB, M USD)" in d.columns and "US Nominal GDP (GDP, B USD)" in d.columns:
+        trade_pct_gdp = ((d["US Trade Balance (BOPGSTB, M USD)"] * 12.0) / 1000.0) / d["US Nominal GDP (GDP, B USD)"] * 100.0
+        add_ratio(
+            "US_Trade_Balance_Pct_GDP",
+            trade_pct_gdp,
+            "US Macro Fundamentals",
+            "(BOPGSTB * 12 / 1000) / GDP * 100 (%)",
+            "US annualized goods & services trade balance (X - M) as % of Nominal GDP",
+            "Spread",
+        )
+    if (
+        "US Fed Outlays (MTSO133FMS, M USD)" in d.columns
+        and "US Fed Receipts (MTSR133FMS, M USD)" in d.columns
+        and "US Nominal GDP (GDP, B USD)" in d.columns
+    ):
+        # Strictly causal TTM sum eliminates April tax-season NSA distortions: (G - T) / GDP (%)
+        deficit_m = d["US Fed Outlays (MTSO133FMS, M USD)"] - d["US Fed Receipts (MTSR133FMS, M USD)"]
+        deficit_ttm_b = causal_monthly_ttm_sum(d["Date"], deficit_m) / 1000.0
+        fiscal_def_pct_gdp = (deficit_ttm_b / d["US Nominal GDP (GDP, B USD)"]) * 100.0
+        add_ratio(
+            "US_Fiscal_Deficit_TTM_Pct_GDP",
+            fiscal_def_pct_gdp,
+            "US Macro Fundamentals",
+            "TTM(MTSO133FMS - MTSR133FMS) / (1000 * GDP) * 100 (%)",
+            "US trailing 12-month federal fiscal deficit (G - T) as % of Nominal GDP (seasonally smooth)",
+            "Spread",
+        )
+    if "US Nonres CapEx (PNFI, B USD)" in d.columns and "US Nominal GDP (GDP, B USD)" in d.columns:
+        capex_pct_gdp = safe_pos_ratio(d["US Nonres CapEx (PNFI, B USD)"], d["US Nominal GDP (GDP, B USD)"]) * 100.0
+        add_ratio(
+            "US_CapEx_Pct_GDP",
+            capex_pct_gdp,
+            "US Macro Fundamentals",
+            "(PNFI / GDP) * 100 (%)",
+            "US private nonresidential fixed investment (I_CapEx) as % of Nominal GDP",
+            "Ratio",
+        )
+    if "US M2 Money Stock (M2SL, B USD)" in d.columns and "US Nominal GDP (GDP, B USD)" in d.columns:
+        add_ratio(
+            "US_M2_NominalGDP_Ratio",
+            safe_pos_ratio(d["US M2 Money Stock (M2SL, B USD)"], d["US Nominal GDP (GDP, B USD)"]),
+            "US Macro Fundamentals",
+            "M2SL / GDP",
+            "Marshallian k (inverse M2 money velocity) — broad liquidity relative to nominal output",
+            "Ratio",
+        )
+    if "US M2 Money Stock (M2SL, B USD)" in d.columns and "US Real GDP (GDPC1, B 2017 USD)" in d.columns:
+        add_ratio(
+            "US_M2_RealGDP_Ratio",
+            safe_pos_ratio(d["US M2 Money Stock (M2SL, B USD)"], d["US Real GDP (GDPC1, B 2017 USD)"]),
+            "US Macro Fundamentals",
+            "M2SL / GDPC1",
+            "US M2 money supply per unit of real GDP (monetary overhang / reflation proxy)",
+            "Ratio",
+        )
+    if "US CPI (CPIAUCSL, Index)" in d.columns and "US PPI All Comm (PPIACO, Index)" in d.columns:
+        add_ratio(
+            "US_CPI_PPI_Ratio",
+            safe_pos_ratio(d["US CPI (CPIAUCSL, Index)"], d["US PPI All Comm (PPIACO, Index)"]),
+            "US Macro Fundamentals",
+            "CPIAUCSL / PPIACO",
+            "Downstream consumer vs upstream commodity/producer price margin ratio",
+            "Ratio",
+        )
+    if "US 10Y TIPS Real Yield (DFII10, pct)" in d.columns and "US 10Y Yield (pct)" in d.columns:
+        add_ratio(
+            "US_10Y_Breakeven_Implied",
+            d["US 10Y Yield (pct)"] - d["US 10Y TIPS Real Yield (DFII10, pct)"],
+            "US Macro Fundamentals",
+            "US 10Y Yield - DFII10 (pct pts)",
+            "Market-implied 10-year US breakeven inflation expectation",
+            "Spread",
+        )
+    if (
+        "US 10Y TIPS Real Yield (DFII10, pct)" in d.columns
+        and "US 10Y Real Rate (REAINTRATREARAT10Y, pct)" in d.columns
+    ):
+        add_ratio(
+            "US_RealRate_TIPS_Model_Spread",
+            d["US 10Y TIPS Real Yield (DFII10, pct)"] - d["US 10Y Real Rate (REAINTRATREARAT10Y, pct)"],
+            "US Macro Fundamentals",
+            "DFII10 - REAINTRATREARAT10Y (pct pts)",
+            "TIPS market real yield minus Cleveland Fed model 10Y real rate (TIPS liquidity/term premium)",
+            "Spread",
+        )
+
     return ratios, meta
 
 
@@ -976,17 +1164,18 @@ def build_ml_dataset(
 
     for col in num_cols:
         slug = ASSET_SLUGS[col]
-        if col in ALL_RATE_COLS:
+        if col in DIFF_TRANSFORM_COLS:
             fname = f"chg1d_{slug}"
             s = clean_df[col].diff(1)
+            is_macro_flow = col in MACRO_STEP_SIGNED_COLS
             add_feat(
                 fname,
                 s,
-                "Asset 1d Rate Change",
+                "US Macro 1d Change" if is_macro_flow else "Asset 1d Rate Change",
                 f"{col}[t] - {col}[t-1]",
-                f"1-day first difference in {col} (percentage points)",
+                f"1-day first difference in {col}",
                 "1d First Difference",
-                "Stationary rate change; handles negative rates cleanly"
+                "Stationary signed change; handles negative deficits/rates cleanly"
                 + (" (late inception)" if col in late_inception_assets else ""),
             )
         else:
@@ -995,11 +1184,11 @@ def build_ml_dataset(
             add_feat(
                 fname,
                 s,
-                "Asset 1d Log Return",
+                "US Macro 1d Log Change" if col in MACRO_STEP_POS_COLS else "Asset 1d Log Return",
                 f"ln({col}[t] / {col}[t-1])",
-                f"1-day continuously compounded log return of {col}",
+                f"1-day continuously compounded log change of {col}",
                 "1d Log Return",
-                "Stationary price return; guarded against <=0"
+                "Stationary log change; guarded against <=0"
                 + (" (blank on 2020-04-20/21 negative WTI)" if slug == "wti" else "")
                 + (" (late inception)" if col in late_inception_assets else ""),
             )
@@ -1184,6 +1373,33 @@ def build_ml_dataset(
             "Strictly causal trailing 21d window (min_periods=19)",
         )
 
+    # 7. US Macro Growth, Excess Liquidity, Fiscal, Trade, Inflation & CapEx Impulses (12 cols)
+    if "US M2 Money Stock (M2SL, B USD)" in clean_df.columns and "US Real GDP (GDPC1, B 2017 USD)" in clean_df.columns:
+        g_m = safe_log_ret(clean_df["US M2 Money Stock (M2SL, B USD)"], periods=252) * 100.0
+        g_y = safe_log_ret(clean_df["US Real GDP (GDPC1, B 2017 USD)"], periods=252) * 100.0
+        add_feat("macro_yoy_m2", g_m, "US Macro YoY Growth", "100 * ln(M2SL[t] / M2SL[t-252])", "US M2 Money Stock YoY growth rate g_M (%)", "252d Log Growth (%)")
+        add_feat("macro_yoy_gdpc1", g_y, "US Macro YoY Growth", "100 * ln(GDPC1[t] / GDPC1[t-252])", "US Real GDP YoY growth rate g_Y (%)", "252d Log Growth (%)")
+        add_feat("macro_excess_liq_gm_gy", g_m - g_y, "US Macro Liquidity Impulse", "g_M - g_Y (pct pts)", "US excess monetary liquidity growth over real GDP growth (g_M - g_Y)", "Spread (pct pts)")
+    if "US CPI (CPIAUCSL, Index)" in clean_df.columns:
+        cpi_yoy = safe_log_ret(clean_df["US CPI (CPIAUCSL, Index)"], periods=252) * 100.0
+        add_feat("macro_yoy_cpi", cpi_yoy, "US Macro Inflation", "100 * ln(CPIAUCSL[t] / CPIAUCSL[t-252])", "US Headline CPI YoY inflation rate pi (%)", "252d Log Growth (%)")
+        add_feat("macro_chg21d_cpi_yoy", cpi_yoy.diff(21), "US Macro Inflation Impulse", "pi[t] - pi[t-21]", "21-trading-day (~1M) change in US CPI YoY inflation (Delta pi)", "21d First Difference")
+    if "US PPI All Comm (PPIACO, Index)" in clean_df.columns:
+        ppi_yoy = safe_log_ret(clean_df["US PPI All Comm (PPIACO, Index)"], periods=252) * 100.0
+        add_feat("macro_yoy_ppi", ppi_yoy, "US Macro Inflation", "100 * ln(PPIACO[t] / PPIACO[t-252])", "US PPI All Commodities YoY inflation (%)", "252d Log Growth (%)")
+    if "US 10Y TIPS Real Yield (DFII10, pct)" in clean_df.columns:
+        add_feat("macro_chg21d_dfii10", clean_df["US 10Y TIPS Real Yield (DFII10, pct)"].diff(21), "US Macro Real Rate Impulse", "DFII10[t] - DFII10[t-21]", "21-trading-day (~1M) change in 10Y TIPS Real Yield (Delta r_real)", "21d First Difference")
+    if "US 10Y Real Rate (REAINTRATREARAT10Y, pct)" in clean_df.columns:
+        add_feat("macro_chg21d_reaintrate10y", clean_df["US 10Y Real Rate (REAINTRATREARAT10Y, pct)"].diff(21), "US Macro Real Rate Impulse", "REAINTRATREARAT10Y[t] - [t-21]", "21-trading-day (~1M) change in Cleveland Fed 10Y Real Interest Rate", "21d First Difference")
+    if "US_Fiscal_Deficit_TTM_Pct_GDP" in ratios_df.columns:
+        add_feat("macro_chg21d_fiscal_def_gdp", ratios_df["US_Fiscal_Deficit_TTM_Pct_GDP"].diff(21), "US Macro Fiscal Impulse", "Delta_21d((G - T) / GDP)", "21-trading-day (~1M) change in TTM US Federal Deficit % of GDP", "21d First Difference")
+    if "US_Trade_Balance_Pct_GDP" in ratios_df.columns:
+        add_feat("macro_chg21d_trade_bal_gdp", ratios_df["US_Trade_Balance_Pct_GDP"].diff(21), "US Macro Trade Impulse", "Delta_21d((X - M) / GDP)", "21-trading-day (~1M) change in Annualized US Trade Balance % of GDP", "21d First Difference")
+    if "US_CapEx_Pct_GDP" in ratios_df.columns:
+        add_feat("macro_chg63d_capex_gdp", ratios_df["US_CapEx_Pct_GDP"].diff(63), "US Macro CapEx Impulse", "Delta_63d(I_CapEx / GDP)", "63-trading-day (~1Q) change in US Nonresidential CapEx % of GDP", "63d First Difference")
+    if "US_10Y_Breakeven_Implied" in ratios_df.columns:
+        add_feat("spread_chg1d_us_10y_breakeven", ratios_df["US_10Y_Breakeven_Implied"].diff(1), "Spread 1d Change", "US_10Y_Breakeven[t] - [t-1]", "1-day change in US 10Y market-implied breakeven inflation", "1d First Difference")
+
     # Assemble DataFrame cleanly in one shot (avoids fragmentation warnings)
     all_signal_cols = [c for c in feat_cols.keys() if c not in cal_names]
     core_signal_cols = [c for c in all_signal_cols if c not in late_feature_names]
@@ -1331,6 +1547,7 @@ def build_feature_dictionary(
         fv = clean_df[col].first_valid_index()
         inc_dt = clean_df.loc[fv, "Date"] if fv is not None else ""
         is_pol = col in RATE_POLICY_COLS
+        is_macro_step = col in MACRO_STEP_COLS
         records.append(
             {
                 "Tab": "Preprocessed_Data",
@@ -1341,13 +1558,17 @@ def build_feature_dictionary(
                 "Transformation": (
                     "Causal policy-rate ffill (no backfill)"
                     if is_pol
-                    else f"Causal holiday ffill limit={TRADED_FFILL_LIMIT}d (no backfill)"
+                    else (
+                        "Causal monthly/quarterly macro ffill (no backfill)"
+                        if is_macro_step
+                        else f"Causal holiday ffill limit={TRADED_FFILL_LIMIT}d (no backfill)"
+                    )
                 ),
                 "Inception_Date": inc_dt,
                 "ML_Notes": (
-                    "Non-stationary level; use chg1d_* in ML_Ready_Dataset"
-                    if col in ALL_RATE_COLS
-                    else "Non-stationary price/FX level; use ret1d_* in ML_Ready_Dataset"
+                    "Non-stationary rate/signed flow; use chg1d_* in ML_Ready_Dataset"
+                    if col in DIFF_TRANSFORM_COLS
+                    else "Non-stationary price/macro level; use ret1d_* or macro_yoy_* in ML_Ready_Dataset"
                 ),
             }
         )
@@ -1413,7 +1634,7 @@ def save_mobile_json(clean_df: pd.DataFrame, path: Path) -> None:
     series_out: dict[str, list[float | None]] = {}
 
     for col in clean_df.columns:
-        if col == "Date":
+        if col == "Date" or col in MACRO_STEP_COLS:
             continue
         vals = clean_df[col].to_numpy(dtype="float64")
         dec = 4 if col in ("EUR/USD", "GBP/USD", "USD/CNY", "USD/SGD", "USD/MYR", "Copper (USD/lb)") else 3
