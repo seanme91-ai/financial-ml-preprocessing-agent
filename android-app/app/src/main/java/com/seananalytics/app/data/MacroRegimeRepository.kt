@@ -1,0 +1,212 @@
+package com.seananalytics.app.data
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+class MacroRegimeRepository(private val context: Context) {
+
+    companion object {
+        const val REMOTE_MACRO_REGIME_URL =
+            "https://raw.githubusercontent.com/seanme91-ai/financial-ml-preprocessing-agent/data/macro_regime.json"
+        private const val CACHE_FILENAME = "macro_regime_cache.json"
+        private const val FALLBACK_ASSET = "macro_regime_fallback.json"
+    }
+
+    suspend fun loadLatestDataset(forceRefresh: Boolean = false): Result<MacroRegimeDataset> =
+        withContext(Dispatchers.IO) {
+            val cacheFile = File(context.filesDir, CACHE_FILENAME)
+
+            // 1. Live GitHub data branch
+            runCatching {
+                val text = fetchUrl(REMOTE_MACRO_REGIME_URL)
+                val parsed = parseDataset(text, sourceLabel = "Live GitHub")
+                cacheFile.writeText(text, Charsets.UTF_8)
+                parsed
+            }.onSuccess { return@withContext Result.success(it) }
+
+            // 2. Offline cache
+            if (!forceRefresh || cacheFile.exists()) {
+                runCatching {
+                    if (cacheFile.exists()) {
+                        parseDataset(cacheFile.readText(Charsets.UTF_8), sourceLabel = "Cached (Offline)")
+                    } else {
+                        null
+                    }
+                }.getOrNull()?.let { return@withContext Result.success(it) }
+            }
+
+            // 3. Bundled fallback snapshot
+            runCatching {
+                val text = context.assets.open(FALLBACK_ASSET).bufferedReader().use { it.readText() }
+                parseDataset(text, sourceLabel = "Bundled Snapshot")
+            }
+        }
+
+    private fun fetchUrl(urlString: String): String {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 25_000
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code loading $urlString")
+            }
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal fun parseDataset(jsonText: String, sourceLabel: String): MacroRegimeDataset {
+        val root = JSONObject(jsonText)
+        val netInfo = root.optJSONObject("network_info") ?: JSONObject()
+
+        val consensusInputs = parseInputs(root.optJSONObject("consensus_inputs"), MacroRegimeInputs())
+        val liveInputs = parseInputs(
+            root.optJSONObject("live_inputs") ?: root.optJSONObject("live_diagnosis")?.optJSONObject("inputs"),
+            consensusInputs
+        )
+        val dampInputs = parseInputs(
+            root.optJSONObject("dampened_inputs") ?: root.optJSONObject("dampened_forward_diagnosis")?.optJSONObject("inputs"),
+            consensusInputs
+        )
+
+        val bArr = root.optJSONArray("benchmarks") ?: JSONArray()
+        val benchmarks = ArrayList<BacktestBenchmarkRow>(bArr.length())
+        for (i in 0 until bArr.length()) {
+            val o = bArr.getJSONObject(i)
+            benchmarks.add(
+                BacktestBenchmarkRow(
+                    suite = o.optString("suite", ""),
+                    model = o.optString("model", ""),
+                    trainedParams = o.optInt("trained_params", 0),
+                    nWindows = o.optInt("n_windows", 0),
+                    hitRatePct = o.optDouble("hit_rate_pct", 0.0),
+                    pearsonR = o.optDouble("pearson_r", 0.0),
+                    maePct = o.optDouble("mae_pct", 0.0),
+                    rankIc = o.optDouble("rank_ic", 0.0),
+                    rankIcT = optNullableDouble(o, "rank_ic_t"),
+                    lsSpreadPct = o.optDouble("ls_spread_pct", 0.0),
+                    lsWinPct = o.optDouble("ls_win_pct", 0.0)
+                )
+            )
+        }
+
+        val aArr = root.optJSONArray("annual_audit") ?: JSONArray()
+        val annualAudit = ArrayList<AnnualAuditRow>(aArr.length())
+        for (i in 0 until aArr.length()) {
+            val o = aArr.getJSONObject(i)
+            annualAudit.add(
+                AnnualAuditRow(
+                    period = o.optString("period", ""),
+                    primaryRegime = o.optString("primary_regime", "").replace("_", " "),
+                    primaryProbPct = o.optDouble("primary_prob_pct", 0.0),
+                    rankIc = o.optDouble("rank_ic", 0.0),
+                    lsSpreadPct = o.optDouble("ls_spread_pct", 0.0),
+                    predSp500 = o.optDouble("pred_sp500", 0.0),
+                    actSp500 = optNullableDouble(o, "act_sp500"),
+                    predTlt = o.optDouble("pred_tlt", 0.0),
+                    actTlt = optNullableDouble(o, "act_tlt"),
+                    predUsdJpy = o.optDouble("pred_usdjpy", 0.0),
+                    actUsdJpy = optNullableDouble(o, "act_usdjpy")
+                )
+            )
+        }
+
+        val pArr = root.optJSONArray("per_asset_accuracy") ?: JSONArray()
+        val perAsset = ArrayList<PerAssetAccuracyRow>(pArr.length())
+        for (i in 0 until pArr.length()) {
+            val o = pArr.getJSONObject(i)
+            perAsset.add(
+                PerAssetAccuracyRow(
+                    asset = o.optString("Asset", ""),
+                    column = o.optString("Column", ""),
+                    assetClass = o.optString("Asset_Class", ""),
+                    unit = o.optString("Unit", "%"),
+                    hitRatePct = o.optDouble("Hit_Rate_Pct", 0.0),
+                    pearsonR = o.optDouble("Pearson_r", 0.0),
+                    mae = o.optDouble("MAE", 0.0),
+                    oosR2VsEq = o.optDouble("OOS_R2_vs_EqPrior", 0.0)
+                )
+            )
+        }
+
+        val rollingDates = parseStringList(root.optJSONArray("rolling_dates") ?: JSONArray())
+        val rollingRegimeSeries = parseSeriesMap(root.optJSONObject("rolling_regime_series") ?: JSONObject())
+        val rollingPerfSeries = parseSeriesMap(root.optJSONObject("rolling_perf_series") ?: JSONObject())
+
+        return MacroRegimeDataset(
+            generatedAt = root.optString("generated_at", ""),
+            latestDate = root.optString("latest_date", ""),
+            totalTheoryParams = netInfo.optInt("total_theory_parameters", 1804),
+            trainedParams = netInfo.optInt("historically_trained_parameters", 0),
+            consensusLabel = root.optString("consensus_label", "Dec 2026 FOMC SEP / SPF Consensus (2027 1Y)"),
+            consensusInputs = consensusInputs,
+            liveInputs = liveInputs,
+            dampenedInputs = dampInputs,
+            benchmarks = benchmarks,
+            rollingDates = rollingDates,
+            rollingRegimeSeries = rollingRegimeSeries,
+            rollingPerfSeries = rollingPerfSeries,
+            annualAudit = annualAudit,
+            perAssetAccuracy = perAsset,
+            sourceLabel = sourceLabel
+        )
+    }
+
+    private fun parseInputs(o: JSONObject?, fallback: MacroRegimeInputs): MacroRegimeInputs {
+        if (o == null) return fallback
+        return MacroRegimeInputs(
+            gM = o.optDouble("g_M", fallback.gM),
+            gY = o.optDouble("g_Y", fallback.gY),
+            dFiscalGdp = o.optDouble("d_Fiscal_GDP", fallback.dFiscalGdp),
+            dTradeGdp = o.optDouble("d_Trade_GDP", fallback.dTradeGdp),
+            dPiCpi = o.optDouble("d_pi_CPI", fallback.dPiCpi),
+            dRReal = o.optDouble("d_r_real", fallback.dRReal),
+            dCapexGdp = o.optDouble("d_CapEx_GDP", fallback.dCapexGdp),
+            dUsEcbRate = o.optDouble("d_US_ECB_Rate", fallback.dUsEcbRate),
+            dUsBojRate = o.optDouble("d_US_BOJ_Rate", fallback.dUsBojRate)
+        )
+    }
+
+    private fun optNullableDouble(obj: JSONObject, key: String): Double? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val v = obj.optDouble(key, Double.NaN)
+        return if (v.isFinite()) v else null
+    }
+
+    private fun parseStringList(arr: JSONArray): List<String> {
+        val list = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) list.add(arr.getString(i))
+        return list
+    }
+
+    private fun parseSeriesMap(obj: JSONObject): Map<String, List<Double?>> {
+        val map = LinkedHashMap<String, List<Double?>>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val arr = obj.getJSONArray(k)
+            val vals = ArrayList<Double?>(arr.length())
+            for (i in 0 until arr.length()) {
+                if (arr.isNull(i)) vals.add(null)
+                else {
+                    val v = arr.optDouble(i, Double.NaN)
+                    vals.add(if (v.isFinite()) v else null)
+                }
+            }
+            map[k] = vals
+        }
+        return map
+    }
+}

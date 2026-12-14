@@ -1,0 +1,432 @@
+package com.seananalytics.app.data
+
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.round
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+/**
+ * Pure-Kotlin 1:1 port of EconMoE-Net v2 (Zero-Training 4-Layer Residual 7-Regime
+ * Economic Mixture-of-Experts Neural Network) from Agent 7 (macro_regime_network.py).
+ *
+ * Runs strictly on-device in <0.1ms with ZERO historically trained parameters so the user
+ * can interactively edit expected 1-year macro inputs and inspect regime probabilities,
+ * channel activations, and 24 major global asset return forecasts in real time.
+ */
+object EconMoENetEngine {
+
+    private const val SATURATION_LIMIT = 2.5
+    private const val TEMPERATURE = 0.70
+
+    // Textbook steady-state priors & 1-year cycle scales (NOT empirical sample stats)
+    private val MU_0 = doubleArrayOf(5.5, 2.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    private val SIGMA_0 = doubleArrayOf(4.0, 2.0, 2.0, 0.75, 1.5, 0.75, 0.60, 1.0, 1.0)
+
+    val CHANNEL_KEYS = listOf(
+        "Real_Growth_Activity",
+        "Excess_Liquidity_Impulse",
+        "Inflation_Pressure",
+        "Policy_Tightening_Shock",
+        "Fiscal_Stimulus_Impulse",
+        "USD_Rate_Differential"
+    )
+
+    val CHANNEL_LABELS = listOf(
+        "Real Growth & CapEx",
+        "Excess Liquidity (gM-gY)",
+        "Inflation Pressure",
+        "Policy Tightening",
+        "Fiscal Impulse",
+        "USD Rate Differential"
+    )
+
+    val REGIME_KEYS = listOf(
+        "Goldilocks_Disinflation",
+        "Growth_Normalization",
+        "Reflation_Boom",
+        "Hawkish_Tightening",
+        "Stagflation_Shock",
+        "Deflationary_Recession",
+        "QE_Policy_Rescue"
+    )
+
+    val REGIME_LABELS = listOf(
+        "Goldilocks Disinflation",
+        "Growth Normalization",
+        "Reflation Boom",
+        "Hawkish Tightening",
+        "Stagflation Shock",
+        "Deflationary Recession",
+        "QE Policy Rescue"
+    )
+
+    val REGIME_DESCRIPTIONS = mapOf(
+        "Goldilocks_Disinflation" to "Disinflationary expansion: healthy real GDP and CapEx alongside cooling inflation and easing real rates. Earnings and multiples expand together; equities (led by Nasdaq/US) and quality bonds rally.",
+        "Growth_Normalization" to "Growth-driven normalization ('Good Rate Rise'): robust real GDP and private CapEx push real yields higher while inflation stays contained. Equities (US, Cyclicals, Nikkei) and USD/JPY rally while Treasuries and Gold lag.",
+        "Reflation_Boom" to "Broad nominal reflation: ample M2 liquidity, fiscal thrust, and accelerating activity/inflation while real rates stay contained. Commodities (Oil, Copper, Silver, Gold), cyclicals, and global equities outperform; USD softens.",
+        "Hawkish_Tightening" to "Central-bank inflation fight: spiking real rates, contracting M2, and widening US policy spreads compress long-duration valuations across BOTH equities and bonds (positive stock-bond correlation); USD surges.",
+        "Stagflation_Shock" to "Supply-side stagflation: inflation accelerates while real GDP and private CapEx contract. Traditional 60/40 portfolios face simultaneous earnings and duration drag; energy, agriculture, and real assets outperform.",
+        "Deflationary_Recession" to "Risk-off deflationary bust: real GDP, CapEx, and inflation contract sharply while US imports collapse. Stock-bond correlation turns strongly negative: Treasuries (TLT/AGG), safe-haven USD, and JPY rally as risk assets plunge.",
+        "QE_Policy_Rescue" to "Liquidity-driven policy rescue: aggressive M2 expansion, fiscal stimulus, and plunging real discount rates flood financial markets. Gold, silver, equities, HY credit, and Treasuries rally while USD weakens."
+    )
+
+    private val REGIME_VOL_MULT = doubleArrayOf(0.85, 0.95, 1.00, 1.25, 1.30, 1.45, 1.20)
+
+    // Layer 1: W_chan (6 channels x 9 macro inputs)
+    private val W_CHAN = arrayOf(
+        doubleArrayOf( 0.05,  0.65,  0.00, -0.20,  0.00,  0.00,  0.45,  0.00,  0.00),
+        doubleArrayOf( 0.70, -0.30,  0.15,  0.00, -0.05, -0.30,  0.00, -0.10,  0.00),
+        doubleArrayOf( 0.15,  0.10,  0.10,  0.00,  0.85,  0.00,  0.05,  0.00,  0.00),
+        doubleArrayOf(-0.25,  0.00,  0.00,  0.00,  0.25,  0.70,  0.00,  0.20,  0.10),
+        doubleArrayOf( 0.15,  0.00,  0.85, -0.15,  0.00,  0.00,  0.00,  0.00,  0.00),
+        doubleArrayOf(-0.20,  0.10, -0.05,  0.00,  0.05,  0.45,  0.00,  0.55,  0.35)
+    )
+
+    // Layer 2: Raw Regime Attention Prototypes (unit-normalized on init)
+    private val RAW_W_GATE_H = arrayOf(
+        doubleArrayOf( 0.60,  0.25, -0.70, -0.55, -0.10, -0.10),
+        doubleArrayOf( 0.85, -0.30, -0.40,  0.45, -0.15,  0.60),
+        doubleArrayOf( 0.50,  0.60,  0.70, -0.45,  0.40, -0.25),
+        doubleArrayOf( 0.10, -0.70,  0.60,  0.90, -0.25,  0.65),
+        doubleArrayOf(-0.80, -0.25,  0.85,  0.45,  0.05,  0.15),
+        doubleArrayOf(-0.95,  0.00, -0.80, -0.45,  0.35, -0.20),
+        doubleArrayOf(-0.25,  0.90, -0.35, -0.75,  0.80, -0.55)
+    )
+
+    private val RAW_W_GATE_X = arrayOf(
+        doubleArrayOf( 0.15,  0.45, -0.10, -0.10, -0.60, -0.45,  0.45, -0.10,  0.00),
+        doubleArrayOf(-0.15,  0.75, -0.15, -0.20, -0.35,  0.65,  0.55,  0.45,  0.45),
+        doubleArrayOf( 0.55,  0.45,  0.35, -0.20,  0.60, -0.35,  0.40, -0.20, -0.10),
+        doubleArrayOf(-0.60,  0.05, -0.25,  0.00,  0.50,  0.80,  0.05,  0.55,  0.45),
+        doubleArrayOf(-0.20, -0.70,  0.00,  0.10,  0.80,  0.35, -0.55,  0.15,  0.10),
+        doubleArrayOf(-0.10, -0.90,  0.30,  0.45, -0.70, -0.40, -0.65, -0.25, -0.25),
+        doubleArrayOf( 0.85, -0.25,  0.75,  0.10, -0.30, -0.65, -0.15, -0.45, -0.35)
+    )
+
+    private val W_GATE_H: Array<DoubleArray>
+    private val W_GATE_X: Array<DoubleArray>
+
+    init {
+        W_GATE_H = Array(7) { DoubleArray(6) }
+        W_GATE_X = Array(7) { DoubleArray(9) }
+        for (k in 0 until 7) {
+            var normSq = 0.0
+            for (v in RAW_W_GATE_H[k]) normSq += v * v
+            for (v in RAW_W_GATE_X[k]) normSq += v * v
+            val norm = sqrt(normSq)
+            for (c in 0 until 6) W_GATE_H[k][c] = RAW_W_GATE_H[k][c] / norm
+            for (i in 0 until 9) W_GATE_X[k][i] = RAW_W_GATE_X[k][i] / norm
+        }
+    }
+
+    private val B_GATE = doubleArrayOf(0.15, 0.10, 0.05, 0.00, -0.10, -0.10, -0.10)
+
+    private val REGIME_CHANNEL_AMP = arrayOf(
+        doubleArrayOf(1.00, 1.00, 0.85, 0.85, 0.85, 0.90),
+        doubleArrayOf(1.15, 0.90, 0.85, 0.95, 0.90, 1.15),
+        doubleArrayOf(1.10, 1.20, 1.15, 0.85, 1.10, 1.00),
+        doubleArrayOf(0.90, 1.10, 1.15, 1.25, 0.90, 1.20),
+        doubleArrayOf(1.15, 0.95, 1.25, 1.10, 0.90, 1.00),
+        doubleArrayOf(1.25, 1.00, 1.10, 0.85, 1.05, 1.05),
+        doubleArrayOf(0.90, 1.25, 0.90, 1.15, 1.20, 1.10)
+    )
+
+    private data class AssetWeightSpec(
+        val name: String,
+        val shortName: String,
+        val assetClass: String,
+        val unit: String,
+        val eqDrift: Double,
+        val baseVol1y: Double,
+        val wDirect: DoubleArray,
+        val regimeAlpha: DoubleArray,
+        val channelBeta: DoubleArray
+    )
+
+    private val ASSETS = listOf(
+        AssetWeightSpec(
+            "S&P 500", "S&P 500", "US Equity", "%", 7.0, 16.0,
+            doubleArrayOf(2.0, 5.0, 0.0, -1.0, -2.0, -2.5, 2.5, 0.0, 0.0),
+            doubleArrayOf(4.5, 5.5, 3.5, -5.5, -8.0, -13.0, 5.5),
+            doubleArrayOf(3.5, 1.5, -1.0, -2.0, 0.0, 0.0)
+        ),
+        AssetWeightSpec(
+            "Nasdaq Composite", "Nasdaq", "US Equity", "%", 9.0, 21.0,
+            doubleArrayOf(3.2, 5.5, 0.0, -1.0, -2.5, -4.5, 3.0, 0.0, 0.0),
+            doubleArrayOf(6.5, 5.5, 4.0, -8.0, -10.5, -13.5, 8.0),
+            doubleArrayOf(4.0, 2.5, -1.5, -3.5, 0.0, 0.0)
+        ),
+        AssetWeightSpec(
+            "Dow Jones", "Dow Jones", "US Equity", "%", 6.0, 15.0,
+            doubleArrayOf(1.6, 4.8, 0.0, -1.0, -1.5, -1.5, 2.5, 0.0, 0.0),
+            doubleArrayOf(3.5, 5.0, 4.0, -4.0, -6.5, -12.0, 4.5),
+            doubleArrayOf(3.2, 1.2, -0.5, -1.5, 0.0, 0.0)
+        ),
+        AssetWeightSpec(
+            "DAX", "DAX (Germany)", "Intl Equity", "%", 6.5, 19.0,
+            doubleArrayOf(2.0, 5.0, 0.0, -1.2, -1.8, -2.2, 3.0, -1.0, 0.0),
+            doubleArrayOf(4.5, 5.0, 5.0, -5.5, -8.5, -14.5, 5.5),
+            doubleArrayOf(3.8, 1.5, -0.8, -2.0, 0.0, -0.8)
+        ),
+        AssetWeightSpec(
+            "FTSE 100", "FTSE 100 (UK)", "Intl Equity", "%", 3.5, 15.0,
+            doubleArrayOf(1.5, 4.0, 0.0, -0.8, 0.4, -1.5, 2.0, -0.5, 0.0),
+            doubleArrayOf(3.0, 4.0, 4.5, -3.0, -3.5, -11.5, 4.0),
+            doubleArrayOf(2.8, 1.2, 0.4, -1.2, 0.0, -0.4)
+        ),
+        AssetWeightSpec(
+            "Nikkei 225", "Nikkei 225 (Japan)", "Intl Equity", "%", 5.0, 20.0,
+            doubleArrayOf(1.8, 4.8, 0.0, -1.0, -0.5, -0.5, 2.8, 0.0, 2.5),
+            doubleArrayOf(4.5, 7.0, 5.0, -2.5, -6.5, -14.5, 4.5),
+            doubleArrayOf(3.5, 1.5, -0.3, -0.5, 0.0, 2.0)
+        ),
+        AssetWeightSpec(
+            "Hang Seng", "Hang Seng (HK)", "Intl Equity", "%", 3.0, 22.0,
+            doubleArrayOf(3.0, 4.0, 0.0, -1.0, -1.0, -4.5, 2.0, -1.5, 0.0),
+            doubleArrayOf(4.5, 2.0, 6.0, -7.5, -8.5, -14.5, 7.0),
+            doubleArrayOf(2.8, 2.5, -0.5, -3.5, 0.0, -1.8)
+        ),
+        AssetWeightSpec(
+            "CSI 300", "CSI 300 (China)", "Intl Equity", "%", 4.0, 25.0,
+            doubleArrayOf(2.8, 3.5, 0.0, -1.0, -0.5, -3.0, 1.8, -1.0, 0.0),
+            doubleArrayOf(3.5, 2.5, 5.5, -5.5, -6.5, -11.5, 6.5),
+            doubleArrayOf(2.2, 2.2, -0.4, -2.5, 0.0, -1.2)
+        ),
+        AssetWeightSpec(
+            "STI", "STI (Singapore)", "Intl Equity", "%", 3.0, 16.0,
+            doubleArrayOf(1.8, 4.5, 0.0, -1.2, -0.5, -1.8, 2.2, -0.8, 0.0),
+            doubleArrayOf(3.5, 4.0, 4.8, -4.0, -6.0, -12.5, 5.0),
+            doubleArrayOf(2.8, 1.5, -0.3, -1.5, 0.0, -0.6)
+        ),
+        AssetWeightSpec(
+            "US 20+Y Treasury (TLT)", "US 20+Y Treasury (TLT)", "Fixed Income", "%", 0.0, 14.0,
+            doubleArrayOf(0.0, -1.5, -0.8, 0.6, -2.5, -8.0, -1.0, -0.5, 0.0),
+            doubleArrayOf(2.5, -5.5, -3.0, -6.0, -5.5, 7.5, 4.0),
+            doubleArrayOf(-1.5, 0.5, -1.8, -4.0, -0.6, -0.5)
+        ),
+        AssetWeightSpec(
+            "US Agg Bond (AGG)", "US Agg Bond (AGG)", "Fixed Income", "%", 0.0, 5.5,
+            doubleArrayOf(0.0, -0.6, -0.3, 0.2, -1.0, -3.2, -0.4, -0.3, 0.0),
+            doubleArrayOf(1.0, -2.2, -1.2, -2.5, -2.2, 2.8, 1.8),
+            doubleArrayOf(-0.5, 0.2, -0.7, -1.6, -0.2, -0.2)
+        ),
+        AssetWeightSpec(
+            "US High Yield (HYG)", "US High Yield (HYG)", "Fixed Income", "%", -0.5, 10.0,
+            doubleArrayOf(1.2, 3.0, 0.0, -0.6, -0.8, -2.2, 1.5, 0.0, 0.0),
+            doubleArrayOf(2.5, 2.0, 2.2, -3.5, -4.8, -8.5, 4.0),
+            doubleArrayOf(2.2, 1.2, -0.4, -1.8, 0.0, 0.0)
+        ),
+        AssetWeightSpec(
+            "Gold (USD/oz)", "Gold", "Commodity", "%", 4.0, 15.0,
+            doubleArrayOf(2.8, -0.5, 1.5, 0.2, 2.8, -5.2, -0.4, -0.8, 0.0),
+            doubleArrayOf(1.5, -4.0, 4.5, -3.0, 5.5, 3.5, 7.5),
+            doubleArrayOf(-0.5, 2.2, 2.2, -3.5, 1.2, -1.0)
+        ),
+        AssetWeightSpec(
+            "Silver (USD/oz)", "Silver", "Commodity", "%", 4.0, 26.0,
+            doubleArrayOf(3.8, 2.0, 1.5, -0.4, 3.5, -6.2, 1.8, -1.0, 0.0),
+            doubleArrayOf(2.5, -2.0, 8.5, -5.5, 4.0, -3.5, 10.0),
+            doubleArrayOf(2.0, 3.0, 2.5, -4.2, 1.2, -1.0)
+        ),
+        AssetWeightSpec(
+            "WTI Crude (USD/bbl)", "WTI Crude Oil", "Commodity", "%", 1.5, 32.0,
+            doubleArrayOf(2.5, 6.5, 1.0, -1.5, 7.5, -1.5, 3.8, -0.5, 0.0),
+            doubleArrayOf(1.5, 5.5, 11.0, 1.5, 10.0, -18.0, 5.0),
+            doubleArrayOf(4.8, 2.0, 5.5, -1.2, 1.0, -0.5)
+        ),
+        AssetWeightSpec(
+            "Copper (USD/lb)", "Copper", "Commodity", "%", 2.5, 24.0,
+            doubleArrayOf(3.0, 6.0, 1.0, -1.5, 3.8, -3.0, 4.5, -1.0, 0.0),
+            doubleArrayOf(3.5, 4.5, 9.5, -3.5, 1.5, -15.5, 7.0),
+            doubleArrayOf(5.0, 2.5, 2.5, -2.5, 1.0, -1.2)
+        ),
+        AssetWeightSpec(
+            "Corn (USc/bu)", "Corn (Agri)", "Commodity", "%", 1.5, 25.0,
+            doubleArrayOf(2.2, 2.0, 0.8, -0.4, 5.5, -1.8, 1.2, -0.5, 0.0),
+            doubleArrayOf(0.5, 1.5, 7.5, -0.5, 7.5, -8.0, 4.5),
+            doubleArrayOf(1.5, 1.8, 4.0, -1.2, 0.8, -0.5)
+        ),
+        AssetWeightSpec(
+            "DXY", "US Dollar Index (DXY)", "FX", "%", 0.0, 8.0,
+            doubleArrayOf(-1.2, 0.8, -0.4, 0.3, 0.2, 2.0, 0.4, 2.8, 0.9),
+            doubleArrayOf(-1.5, 1.8, -2.8, 2.8, 1.8, 4.5, -3.0),
+            doubleArrayOf(0.5, -1.2, 0.2, 1.5, -0.5, 2.2)
+        ),
+        AssetWeightSpec(
+            "EUR/USD", "EUR/USD", "FX", "%", 0.0, 9.0,
+            doubleArrayOf(1.4, -0.5, 0.4, -0.3, -0.3, -2.0, -0.2, -3.5, 0.0),
+            doubleArrayOf(1.8, -1.5, 3.0, -3.2, -2.2, -4.5, 3.0),
+            doubleArrayOf(0.0, 1.4, -0.2, -1.8, 0.5, -2.5)
+        ),
+        AssetWeightSpec(
+            "USD/JPY", "USD/JPY", "FX", "%", 0.0, 10.5,
+            doubleArrayOf(-0.6, 1.5, 0.0, -0.4, 0.8, 3.5, 1.0, 0.0, 3.2),
+            doubleArrayOf(1.0, 4.0, 1.5, 4.5, 2.0, -5.5, -2.5),
+            doubleArrayOf(1.2, -0.6, 0.6, 2.8, 0.0, 2.5)
+        ),
+        AssetWeightSpec(
+            "USD/SGD", "USD/SGD", "FX", "%", -0.3, 5.0,
+            doubleArrayOf(-0.7, 0.2, -0.2, 0.2, 0.1, 1.2, -0.2, 1.2, 0.4),
+            doubleArrayOf(-1.0, 0.5, -1.8, 1.8, 1.0, 2.8, -1.8),
+            doubleArrayOf(-0.2, -0.7, 0.1, 1.0, -0.2, 1.2)
+        ),
+        AssetWeightSpec(
+            "US 2Y Yield (pct)", "US 2Y Yield (bps)", "Sovereign Yield", "bps", 0.0, 115.0,
+            doubleArrayOf(-10.0, 22.0, 5.0, -6.0, 35.0, 48.0, 14.0, 38.0, 18.0),
+            doubleArrayOf(-12.0, 42.0, 22.0, 62.0, 35.0, -78.0, -45.0),
+            doubleArrayOf(18.0, -12.0, 25.0, 38.0, 4.0, 22.0)
+        ),
+        AssetWeightSpec(
+            "US 10Y Yield (pct)", "US 10Y Yield (bps)", "Sovereign Yield", "bps", 0.0, 95.0,
+            doubleArrayOf(-4.0, 15.0, 8.0, -5.0, 25.0, 58.0, 10.0, 12.0, 5.0),
+            doubleArrayOf(-10.0, 38.0, 20.0, 45.0, 32.0, -55.0, -32.0),
+            doubleArrayOf(12.0, -5.0, 18.0, 32.0, 8.0, 10.0)
+        ),
+        AssetWeightSpec(
+            "US 30Y Yield (pct)", "US 30Y Yield (bps)", "Sovereign Yield", "bps", 0.0, 85.0,
+            doubleArrayOf(-2.0, 12.0, 11.0, -4.0, 22.0, 52.0, 8.0, 8.0, 3.0),
+            doubleArrayOf(-8.0, 30.0, 18.0, 36.0, 30.0, -45.0, -24.0),
+            doubleArrayOf(10.0, -3.0, 16.0, 26.0, 11.0, 6.0)
+        )
+    )
+
+    val PRESETS: Map<String, MacroRegimeInputs> = linkedMapOf(
+        "Consensus (2027)" to MacroRegimeInputs(4.8, 2.5, 0.20, -0.15, -0.75, -0.15, 0.35, 0.50, 0.25),
+        "AI CapEx Boom" to MacroRegimeInputs(6.5, 3.4, 0.50, -0.60, 0.30, 0.60, 1.00, 0.50, 0.25),
+        "Goldilocks" to MacroRegimeInputs(6.0, 2.8, -0.50, -0.20, -1.20, -0.50, 0.50, -0.25, -0.25),
+        "Growth Norm" to MacroRegimeInputs(4.5, 3.5, -0.50, -0.30, -0.40, 0.90, 0.70, 0.75, 0.75),
+        "Reflation" to MacroRegimeInputs(9.5, 3.0, 1.50, -0.40, 1.50, -0.40, 0.50, -0.50, -0.25),
+        "Hawkish" to MacroRegimeInputs(-1.0, 1.8, -1.50, -0.10, 1.80, 1.60, 0.00, 1.25, 1.75),
+        "Stagflation" to MacroRegimeInputs(3.5, -0.5, 0.50, 0.20, 2.40, 0.70, -0.70, 0.50, 0.50),
+        "Recession" to MacroRegimeInputs(4.5, -2.2, 3.50, 1.00, -2.20, -0.70, -1.00, -0.75, -1.25),
+        "QE Rescue" to MacroRegimeInputs(16.0, 0.5, 6.00, 0.30, -1.00, -1.20, -0.20, -1.25, -1.50),
+        "Neutral" to MacroRegimeInputs(5.5, 2.2, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00)
+    )
+
+    fun infer(inputs: MacroRegimeInputs): MacroRegimeInferenceResult {
+        val xRaw = inputs.toDoubleArray()
+
+        // Layer 0: Textbook standardization + smooth economic saturation
+        val xTilde = DoubleArray(9) { i ->
+            val z = (xRaw[i] - MU_0[i]) / SIGMA_0[i]
+            SATURATION_LIMIT * tanh(z / SATURATION_LIMIT)
+        }
+
+        // Layer 1: 6 Orthogonal Structural Economic Channel Neurons (tanh)
+        val h = DoubleArray(6) { c ->
+            var dot = 0.0
+            for (i in 0 until 9) dot += W_CHAN[c][i] * xTilde[i]
+            tanh(dot)
+        }
+
+        // Layer 2: 7-Regime Softmax Attention Gating Network
+        val logits = DoubleArray(7) { k ->
+            var s = B_GATE[k]
+            for (c in 0 until 6) s += W_GATE_H[k][c] * h[c]
+            for (i in 0 until 9) s += W_GATE_X[k][i] * xTilde[i]
+            s / TEMPERATURE
+        }
+        val maxLogit = logits.maxOrNull() ?: 0.0
+        val exps = DoubleArray(7) { k -> exp(logits[k] - maxLogit) }
+        val sumExp = exps.sum()
+        val probs = DoubleArray(7) { k -> exps[k] / sumExp }
+
+        var entropy = 0.0
+        for (p in probs) {
+            val pc = max(p, 1e-12)
+            entropy -= pc * ln(pc)
+        }
+        val confidence = 1.0 - entropy / ln(7.0)
+
+        val order = (0 until 7).sortedByDescending { probs[it] }
+        val topIdx = order[0]
+        val secIdx = order[1]
+
+        var volMult = 0.0
+        for (k in 0 until 7) volMult += probs[k] * REGIME_VOL_MULT[k]
+
+        // Layer 3: Amplitude-Budgeted Mixture-of-Experts + Direct Structural Skip
+        val assetForecasts = ASSETS.map { a ->
+            var compDirect = 0.0
+            for (i in 0 until 9) compDirect += a.wDirect[i] * xTilde[i]
+
+            var compMoe = 0.0
+            for (k in 0 until 7) {
+                var expertChan = 0.0
+                for (c in 0 until 6) {
+                    expertChan += REGIME_CHANNEL_AMP[k][c] * a.channelBeta[c] * h[c]
+                }
+                compMoe += probs[k] * (a.regimeAlpha[k] + expertChan)
+            }
+
+            val eq = a.eqDrift
+            val pred = eq + compDirect + compMoe
+            val vol = volMult * a.baseVol1y
+            val stance = if (a.unit == "bps") {
+                when {
+                    pred >= 25.0 -> "Yields Up"
+                    pred <= -25.0 -> "Yields Down"
+                    else -> "Neutral"
+                }
+            } else {
+                val zSig = pred / max(1.0, vol)
+                when {
+                    zSig >= 0.45 -> "Overweight"
+                    zSig <= -0.35 -> "Underweight"
+                    else -> "Neutral"
+                }
+            }
+
+            RegimeAssetForecast(
+                asset = a.name,
+                shortName = a.shortName,
+                assetClass = a.assetClass,
+                unit = a.unit,
+                expected1y = round2(pred),
+                bandLow1y = round2(pred - 0.674 * vol),
+                bandHigh1y = round2(pred + 0.674 * vol),
+                equilibrium = round2(eq),
+                directStructural = round2(compDirect),
+                regimeMoe = round2(compMoe),
+                impliedVol1y = round2(vol),
+                stance = stance
+            )
+        }
+
+        val probItems = order.map { k ->
+            RegimeProbabilityItem(
+                key = REGIME_KEYS[k],
+                displayName = REGIME_LABELS[k],
+                probPct = round1(probs[k] * 100.0)
+            )
+        }
+
+        val chanItems = (0 until 6).map { c ->
+            ChannelActivationItem(
+                key = CHANNEL_KEYS[c],
+                displayName = CHANNEL_LABELS[c],
+                value = round3(h[c])
+            )
+        }
+
+        val primaryKey = REGIME_KEYS[topIdx]
+        return MacroRegimeInferenceResult(
+            inputs = inputs,
+            primaryRegime = REGIME_LABELS[topIdx],
+            primaryProbPct = round1(probs[topIdx] * 100.0),
+            secondaryRegime = REGIME_LABELS[secIdx],
+            secondaryProbPct = round1(probs[secIdx] * 100.0),
+            regimeConfidence = round3(confidence),
+            narrative = REGIME_DESCRIPTIONS[primaryKey] ?: "",
+            regimeProbabilities = probItems,
+            channels = chanItems,
+            assetForecasts = assetForecasts
+        )
+    }
+
+    private fun round1(v: Double): Double = round(v * 10.0) / 10.0
+    private fun round2(v: Double): Double = round(v * 100.0) / 100.0
+    private fun round3(v: Double): Double = round(v * 1000.0) / 1000.0
+}

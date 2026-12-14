@@ -865,7 +865,22 @@ class EconMoENetV2:
 
 
 # Canonical textbook + realistic forward custom scenarios
+# Dec 2026 FOMC SEP + SPF + Market Consensus 1-Year Forward Projection (2027 vs late-2026)
+MARKET_CONSENSUS_2027: dict[str, float] = {
+    "g_M": 4.8,           # Moderate M2 expansion alongside ~5.3% nominal GDP & restrictive Fed
+    "g_Y": 2.5,           # Dec 2026 FOMC SEP 2027 median Real GDP (SPF/SIFMA 2.1-2.5%)
+    "d_Fiscal_GDP": 0.2,  # Wide deficits (~6.4% -> ~6.6% GDP) under CBO/consensus baseline
+    "d_Trade_GDP": -0.15, # Resilient US domestic demand & AI/grid import absorption
+    "d_pi_CPI": -0.75,    # Gradual disinflation: Headline CPI ~3.55% -> ~2.8% (PCE 3.3% -> 2.5-2.7%)
+    "d_r_real": -0.15,    # 10Y TIPS real yield stays elevated near ~2.6% (from 2.77%)
+    "d_CapEx_GDP": 0.35,  # Ongoing AI data-center, energy grid & defense private CapEx strength
+    "d_US_ECB_Rate": 0.50,# FOMC SEP median higher (~4.6%) vs cautious/dovish ECB
+    "d_US_BOJ_Rate": 0.25,# Fed slight tightening (+0.50) minus gradual BOJ normalization (+0.25)
+}
+MARKET_CONSENSUS_LABEL = "Dec 2026 FOMC SEP / SPF / Market Consensus (2027 1Y Outlook)"
+
 SCENARIO_PRESETS_V2: dict[str, dict[str, float]] = {
+    "consensus": MARKET_CONSENSUS_2027,
     "neutral": {
         "g_M": 5.5, "g_Y": 2.2, "d_Fiscal_GDP": 0.0, "d_Trade_GDP": 0.0,
         "d_pi_CPI": 0.0, "d_r_real": 0.0, "d_CapEx_GDP": 0.0, "d_US_ECB_Rate": 0.0, "d_US_BOJ_Rate": 0.0,
@@ -2195,10 +2210,73 @@ def main() -> None:
     save_clean_csv(annual_df, p_ann, decimals=3)
     save_rows_csv(bmk_rows, p_bmk)
 
+    def clean_float_list(arr: Any, dec: int = 2) -> list[float | None]:
+        out_l: list[float | None] = []
+        for v in arr:
+            try:
+                fv = float(v)
+                out_l.append(round(fv, dec) if math.isfinite(fv) else None)
+            except (TypeError, ValueError):
+                out_l.append(None)
+        return out_l
+
+    consensus_diag = net.diagnose_scenario(MARKET_CONSENSUS_2027)
+
+    rolling_months = [str(d)[:7] for d in rolling_df["End_Date"].tolist()]
+    rolling_regime_series = {
+        rname.replace("_", " "): clean_float_list(rolling_df[f"Prob_{rname}"].to_numpy(), 1)
+        for rname in REGIME_NAMES
+    }
+    rolling_perf_series = {
+        "Cross-Sec Rank IC": clean_float_list(rolling_df["CrossSec_Rank_IC"].to_numpy(), 3),
+        "TopQ-BotQ Spread (%)": clean_float_list(rolling_df["TopMinusBot_Spread_Pct"].to_numpy(), 2),
+    }
+
+    bench_compact = []
+    for _, br in bench_df.iterrows():
+        bench_compact.append(
+            {
+                "suite": str(br["Suite"]),
+                "model": str(br["Model"]),
+                "trained_params": int(br["Trained_Params"]),
+                "n_windows": int(br["n_windows"]),
+                "hit_rate_pct": round(float(br["avg_hit_rate_all24_pct"]), 2),
+                "pearson_r": round(float(br["avg_pearson_r_all24"]), 3),
+                "mae_pct": round(float(br["avg_mae_tradable21_pct"]), 2),
+                "rank_ic": round(float(br["mean_cross_sec_rank_ic"]), 4),
+                "rank_ic_t": round(float(br["rank_ic_hac_tstat"]), 2) if pd.notna(br["rank_ic_hac_tstat"]) else None,
+                "ls_spread_pct": round(float(br["mean_ls_spread_1y_pct"]), 2),
+                "ls_win_pct": round(float(br["ls_win_rate_pct"]), 1),
+            }
+        )
+
+    annual_compact = []
+    for _, ar in annual_df.iterrows():
+        annual_compact.append(
+            {
+                "period": str(ar["Period"]),
+                "primary_regime": str(ar["Primary_Regime"]),
+                "primary_prob_pct": round(float(ar["Primary_Prob_Pct"]), 1),
+                "rank_ic": round(float(ar["CrossSec_Rank_IC"]), 3),
+                "ls_spread_pct": round(float(ar["TopQ_vs_BotQ_Spread"]), 2),
+                "pred_sp500": round(float(ar["Pred_SP500"]), 1),
+                "act_sp500": round(float(ar["Act_SP500"]), 1) if pd.notna(ar["Act_SP500"]) else None,
+                "pred_tlt": round(float(ar["Pred_TLT"]), 1),
+                "act_tlt": round(float(ar["Act_TLT"]), 1) if pd.notna(ar["Act_TLT"]) else None,
+                "pred_usdjpy": round(float(ar["Pred_USDJPY"]), 1),
+                "act_usdjpy": round(float(ar["Act_USDJPY"]), 1) if pd.notna(ar["Act_USDJPY"]) else None,
+            }
+        )
+
     json_payload = {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "latest_date": str(latest_dt.date()),
         "network_info": net.parameter_summary(),
+        "consensus_label": MARKET_CONSENSUS_LABEL,
+        "consensus_inputs": MARKET_CONSENSUS_2027,
+        "consensus_diagnosis": consensus_diag,
+        "live_inputs": {k: round(float(v), 2) for k, v in latest_macro.items()},
+        "dampened_inputs": {k: round(float(v), 2) for k, v in damp_macro.items()},
         "live_diagnosis": live_diag,
         "dampened_forward_diagnosis": damp_diag,
         "scenarios": {k: {"primary_regime": d["primary_regime"], "primary_prob_pct": d["primary_prob_pct"], "inputs": d["inputs"], "asset_forecasts": d["asset_forecasts"]} for k, d in scenario_diags.items()},
@@ -2210,6 +2288,11 @@ def main() -> None:
             "oos_historical_ols_145m": eval_oos_ols["summary"],
             "causal_dampened_forward": eval_causal_damp["summary"],
         },
+        "benchmarks": bench_compact,
+        "rolling_dates": rolling_months,
+        "rolling_regime_series": rolling_regime_series,
+        "rolling_perf_series": rolling_perf_series,
+        "annual_audit": annual_compact,
         "per_asset_accuracy": eval_full["per_asset_df"].to_dict(orient="records"),
     }
     p_json.write_text(json.dumps(json_payload, separators=(",", ":")), encoding="utf-8")
