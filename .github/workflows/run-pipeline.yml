@@ -1,4 +1,4 @@
-name: Daily Financial Data Update, ML Preprocessing, Exploration, Commodity PCA & Macro-PCA (Agents 1-4 & 6)
+name: Daily Financial Data Update, ML Preprocessing, Exploration, Commodity PCA, Macro-PCA & Macro Regime Network (Agents 1-4, 6 & 7)
 
 on:
   schedule:
@@ -31,6 +31,11 @@ on:
         type: boolean
       skip_macro_pca:
         description: "Skip Agent 6 Macro-PCA factor regression & cross-asset forecast"
+        required: false
+        default: false
+        type: boolean
+      skip_macro_regime:
+        description: "Skip Agent 7 EconMoE-Net v2 zero-training Macro Regime Network"
         required: false
         default: false
         type: boolean
@@ -145,7 +150,23 @@ jobs:
             python macro_pca_regression.py --skip-fetch --skip-upload
           fi
 
-      - name: Publish mobile JSON feeds (market_data, commodity_pca & macro_pca) to data branch
+      - name: "Agent 7: Run EconMoE-Net v2 Zero-Training Macro Regime Network (7 tabs + 8 charts)"
+        if: ${{ inputs.skip_macro_regime != true }}
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
+          DEST_SHEET_ID: ${{ secrets.DEST_SHEET_ID }}
+          MACRO_REGIME_SHEET_ID: ${{ secrets.MACRO_REGIME_SHEET_ID }}
+        run: |
+          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ]; then
+            echo "Running Agent 7 (macro_regime_network.py) via Apps Script -> 7. Macro Regime Networks..."
+            python macro_regime_network.py --skip-fetch --backend webapp
+          else
+            echo "::notice::Apps Script secrets not set. Running Agent 7 offline verification."
+            python macro_regime_network.py --skip-fetch --skip-upload
+          fi
+
+      - name: Publish mobile JSON feeds (market_data, commodity_pca, macro_pca & macro_regime) to data branch
         run: |
           TMP_DIR=$(mktemp -d)
           COPIED=0
@@ -159,6 +180,10 @@ jobs:
           fi
           if [ -f data/macro_pca/macro_pca.json ]; then
             cp data/macro_pca/macro_pca.json "$TMP_DIR/macro_pca.json"
+            COPIED=1
+          fi
+          if [ -f data/macro_regime/macro_regime.json ]; then
+            cp data/macro_regime/macro_regime.json "$TMP_DIR/macro_regime.json"
             COPIED=1
           fi
           if [ "$COPIED" -eq 0 ]; then
@@ -211,4 +236,14 @@ jobs:
           path: |
             data/macro_pca/*.csv
             data/macro_pca/macro_pca.json
+          retention-days: 14
+
+      - name: Upload Macro Regime Network outputs (Agent 7)
+        if: ${{ inputs.skip_macro_regime != true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macro-regime-outputs
+          path: |
+            data/macro_regime/*.csv
+            data/macro_regime/macro_regime.json
           retention-days: 14
