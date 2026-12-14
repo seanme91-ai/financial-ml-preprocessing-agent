@@ -9,7 +9,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.ShowChart
-import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -26,8 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.seananalytics.app.ui.CommodityPcaScreen
 import com.seananalytics.app.ui.CommodityPcaViewModel
-import com.seananalytics.app.ui.KondratievScreen
-import com.seananalytics.app.ui.KondratievViewModel
 import com.seananalytics.app.ui.MacroPcaScreen
 import com.seananalytics.app.ui.MacroPcaViewModel
 import com.seananalytics.app.ui.MarketsScreen
@@ -56,7 +53,6 @@ class MainActivity : ComponentActivity() {
 fun SeanAnalyticsRoot(
     marketsViewModel: MarketsViewModel = viewModel(),
     commodityPcaViewModel: CommodityPcaViewModel = viewModel(),
-    kondratievViewModel: KondratievViewModel = viewModel(),
     macroPcaViewModel: MacroPcaViewModel = viewModel(),
     updateViewModel: UpdateViewModel = viewModel()
 ) {
@@ -106,19 +102,6 @@ fun SeanAnalyticsRoot(
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Rounded.Waves, contentDescription = "Kondratiev Cycle") },
-                    label = { Text("Kondratiev") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ElectricBlue,
-                        selectedTextColor = ElectricBlue,
-                        unselectedIconColor = TextSecondary,
-                        unselectedTextColor = TextSecondary,
-                        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
-                    )
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Rounded.AutoGraph, contentDescription = "Macro PCA Forecast") },
                     label = { Text("Macro PCA") },
                     colors = NavigationBarItemDefaults.colors(
@@ -142,13 +125,6 @@ fun SeanAnalyticsRoot(
 
             1 -> CommodityPcaScreen(
                 viewModel = commodityPcaViewModel,
-                updateAvailable = updateState.updateAvailable,
-                onUpdateClick = { updateViewModel.openDialog() },
-                modifier = Modifier.padding(innerPadding)
-            )
-
-            2 -> KondratievScreen(
-                viewModel = kondratievViewModel,
                 updateAvailable = updateState.updateAvailable,
                 onUpdateClick = { updateViewModel.openDialog() },
                 modifier = Modifier.padding(innerPadding)

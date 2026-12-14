@@ -402,17 +402,6 @@ def load_inputs(
                     load_df.at[idx, "Daily_Std"] = float(s.std(ddof=1))
                     load_df.at[idx, "Ann_Vol_or_Std"] = float(s.std(ddof=1) * math.sqrt(252.0))
 
-    # Ensure PNFI (US CapEx) is available even if running against older pre_df
-    if "US Nonres CapEx (PNFI, B USD)" not in pre_df.columns:
-        k_cache = BASE_DIR / "data" / "kondratiev" / "fred_macro_cache.csv"
-        if k_cache.exists():
-            kc = pd.read_csv(k_cache, parse_dates=["Date"]).set_index("Date").sort_index()
-            if "PNFI" in kc.columns:
-                pnfi_aligned = kc["PNFI"].reindex(pre_df.index, method="ffill")
-                pre_df["US Nonres CapEx (PNFI, B USD)"] = pnfi_aligned
-                if "US Nominal GDP (GDP, B USD)" in pre_df.columns:
-                    rat_df["US_CapEx_Pct_GDP"] = (pnfi_aligned / pre_df["US Nominal GDP (GDP, B USD)"]) * 100.0
-
     return pre_df, rat_df, ml_df, sc_df, load_df
 
 
