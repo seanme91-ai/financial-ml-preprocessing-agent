@@ -150,7 +150,7 @@ jobs:
             python macro_pca_regression.py --skip-fetch --skip-upload
           fi
 
-      - name: "Agent 7: Run EconMoE-Net v2 Zero-Training Macro Regime Network (7 tabs + 8 charts)"
+      - name: "Agent 7: Run EconMoE-Net v3 Orthogonal FiLM Macro Regime Network (7 tabs + 8 charts)"
         if: ${{ inputs.skip_macro_regime != true }}
         env:
           APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
