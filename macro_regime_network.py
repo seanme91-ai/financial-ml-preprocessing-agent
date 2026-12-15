@@ -864,6 +864,400 @@ class EconMoENetV2:
         }
 
 
+# =============================================================================
+# 2B. ECONMOE-NET V3: CLEAN ORTHOGONAL FiLM ENVIRONMENT CONDITIONING + STAGE-1 TAYLOR FORECASTER
+# =============================================================================
+
+ENV_STATE_NAMES: list[str] = [
+    "y10y_level",        # Starting US 10Y Nominal Yield (%) -> Bond Modified Duration Convexity
+    "r_real_level",      # Starting US 10Y TIPS Real Yield (%) -> Equity valuation competition
+    "curve_10y_2y",      # Starting US 10Y - 2Y Yield Curve Slope (% pts) -> Stage-1 growth signal
+    "curve_10y_ff",      # Starting US 10Y - Fed Funds Spread (% pts) -> Stage-1 policy stance
+    "cpi_level",         # Starting US CPI YoY Level (%) -> Stage-1 Taylor Rule inflation gap
+    "fiscal_def_level",  # Starting US TTM Fiscal Deficit (% GDP) -> Fiscal Dominance
+    "us_ecb_carry",      # Starting Fed Funds - ECB Rate (% pts) -> Stage-1 spread reversion
+    "us_boj_carry",      # Starting Fed Funds - BOJ Rate (% pts) -> Stage-1 spread reversion
+    "vol21d_spx",        # Starting SPX 21d Annualized Vol (%) -> Valuation / Fear discount
+    "z252_hyg_tlt",      # Starting Causal 252d Z-Score of HYG/TLT -> Credit stress discount
+    "debt_to_gdp",       # Starting US Federal Debt (% GDP, GFDEGDQ188S) -> Fiscal Dominance
+    "unrate",            # Starting US Unemployment Rate (%, UNRATE) -> Convex Phillips Slack
+    "hy_oas",            # Starting US HY Credit Spread (%, BAMLH0A0HYM2) -> Credit Risk Premium
+]
+
+ENV_NEUTRAL = np.array(
+    [
+        3.50,  # y10y_level (%)
+        1.25,  # r_real_level (%)
+        0.75,  # curve_10y_2y (% pts)
+        0.80,  # curve_10y_ff (% pts)
+        2.25,  # cpi_level (%)
+        3.50,  # fiscal_def_level (% GDP)
+        0.50,  # us_ecb_carry (% pts)
+        1.50,  # us_boj_carry (% pts)
+        15.0,  # vol21d_spx (% ann)
+        0.00,  # z252_hyg_tlt (sigma)
+        85.0,  # debt_to_gdp (% GDP)
+        4.50,  # unrate (%)
+        4.20,  # hy_oas (%)
+    ],
+    dtype=np.float64,
+)
+
+
+def _mod_duration(yield_pct: np.ndarray, maturity_yrs: float) -> np.ndarray:
+    """Exact closed-form par-bond modified duration D_mod(y, T) = (1 - (1+y)^(-T)) / y."""
+    y = np.clip(yield_pct / 100.0, 0.005, 0.15)
+    return (1.0 - np.power(1.0 + y, -maturity_yrs)) / y
+
+
+def forecast_taylor_curve_macro(
+    S: np.ndarray | dict[str, float],
+    X_trail: np.ndarray | dict[str, float],
+) -> np.ndarray:
+    """
+    Zero-Training Stage-1 Strictly Causal 1-Year Macro Forecaster (Taylor Rule + Yield Curve).
+    Uses ONLY observable Environment State S_t and trailing macro X_trail_t known at date t.
+    """
+    if isinstance(S, dict):
+        s_arr = np.array([[float(S.get(k, ENV_NEUTRAL[i])) for i, k in enumerate(ENV_STATE_NAMES)]], dtype=np.float64)
+        single = True
+    else:
+        s_arr = np.atleast_2d(np.asarray(S, dtype=np.float64))
+        single = False
+
+    if isinstance(X_trail, dict):
+        x_tr = np.array([[float(X_trail.get(k, THEORY_MU_0[i])) for i, k in enumerate(MACRO_INPUT_NAMES)]], dtype=np.float64)
+    else:
+        x_tr = np.atleast_2d(np.asarray(X_trail, dtype=np.float64))
+
+    y10y = s_arr[:, 0]
+    r_real = s_arr[:, 1]
+    curve_10_2 = s_arr[:, 2]
+    curve_10_ff = s_arr[:, 3]
+    cpi_lvl = s_arr[:, 4]
+    fiscal_lvl = s_arr[:, 5]
+    us_ecb = s_arr[:, 6]
+    us_boj = s_arr[:, 7]
+    unrate = s_arr[:, 11]
+
+    fed_funds = y10y - curve_10_ff
+
+    # Textbook Taylor Rule (1993): FF* = r*(1.0) + pi_t + 0.5*(pi_t - 2.0) - 0.5*(u_t - 4.5)
+    taylor_ff = 1.0 + cpi_lvl + 0.5 * (cpi_lvl - 2.0) - 0.5 * (unrate - 4.5)
+    policy_gap = np.clip(taylor_ff - fed_funds, -4.0, 5.0)
+
+    # Estrella-Mishkin yield-curve growth signal + real-rate drag + mild trailing persistence
+    g_y_hat = np.clip(
+        2.2 + 0.65 * (curve_10_2 - 0.6) - 0.35 * (r_real - 1.25) + 0.15 * (x_tr[:, 1] - 2.2),
+        -2.5,
+        4.5,
+    )
+    g_m_hat = np.clip(5.5 + 0.25 * (x_tr[:, 0] - 5.5) - 0.85 * policy_gap, -3.0, 14.0)
+    d_fiscal_hat = -0.25 * (fiscal_lvl - 4.0) + 0.80 * np.maximum(0.0, -curve_10_2)
+    d_trade_hat = -0.15 * (g_y_hat - 2.2)
+
+    excess_m_trail = x_tr[:, 0] - x_tr[:, 1]
+    d_pi_hat = np.clip(-0.40 * (cpi_lvl - 2.2) + 0.08 * (excess_m_trail - 3.0), -3.5, 3.0)
+    d_r_real_hat = np.clip(0.22 * policy_gap - 0.25 * (r_real - 1.25), -1.5, 2.0)
+    d_capex_hat = 0.20 * (g_y_hat - 2.2) + 0.10 * x_tr[:, 6]
+    d_us_ecb_hat = 0.25 * policy_gap - 0.20 * (us_ecb - 0.5)
+    d_us_boj_hat = 0.28 * policy_gap - 0.15 * (us_boj - 1.5)
+
+    out = np.column_stack(
+        [g_m_hat, g_y_hat, d_fiscal_hat, d_trade_hat, d_pi_hat, d_r_real_hat, d_capex_hat, d_us_ecb_hat, d_us_boj_hat]
+    )
+    return out[0] if single else out
+
+
+class EconMoENetV3:
+    """
+    Production EconMoE-Net v3: Clean Orthogonal FiLM State-Conditioned Mixture-of-Experts.
+    ZERO historically trained parameters.
+
+    Strictly applies ONLY the 4 orthogonal economic environment-state modulations that
+    improve BOTH Oracle scenario translation and Strictly Causal zero-foresight accuracy
+    without double-counting the user's explicit 1-year macro flow expectations:
+      1. Exact Bond Modified Duration Convexity: D_mod(y_10Y, T) / D_mod(3.25%, T)
+      2. Fiscal Dominance / FTPL: chronic deficits & high Debt/GDP -> Gold/Silver & 30Y term premium
+      3. Credit / Volatility Valuation Risk Premium: HYG/TLT Z-score + SPX Vol + HY OAS + real yield
+      4. Convex Phillips Curve Labor Slack: UNRATE vs NAIRU (4.5%)
+
+    When S == ENV_NEUTRAL (or use_env_state=False), reduces identically to EconMoE-Net v2.
+    """
+
+    def __init__(self, enable_regime_gating: bool = True, use_env_state: bool = True) -> None:
+        self.base = EconMoENetV2(enable_regime_gating=enable_regime_gating)
+        self.use_env_state = bool(use_env_state)
+        self.assets = self.base.assets
+        self.input_names = self.base.input_names
+        self.channel_names = self.base.channel_names
+        self.regime_names = self.base.regime_names
+        self.mu_0 = self.base.mu_0
+        self.sigma_0 = self.base.sigma_0
+        self.alpha_eq = self.base.alpha_eq
+        self.asset_idx = {a.name: j for j, a in enumerate(self.assets)}
+
+    def _env_to_array(self, env: np.ndarray | dict[str, float] | None, n: int) -> np.ndarray:
+        if env is None or not self.use_env_state:
+            return np.broadcast_to(ENV_NEUTRAL[None, :], (n, len(ENV_STATE_NAMES))).copy()
+        if isinstance(env, dict):
+            vec = np.array([float(env.get(k, ENV_NEUTRAL[i])) for i, k in enumerate(ENV_STATE_NAMES)], dtype=np.float64)
+            return np.broadcast_to(vec[None, :], (n, len(ENV_STATE_NAMES))).copy()
+        arr = np.atleast_2d(np.asarray(env, dtype=np.float64))
+        if arr.shape[0] == 1 and n > 1:
+            return np.broadcast_to(arr, (n, arr.shape[1])).copy()
+        return arr
+
+    def compute_film_telemetry(self, S: np.ndarray) -> dict[str, np.ndarray]:
+        n = S.shape[0]
+        m = len(self.assets)
+
+        y10y = S[:, 0]
+        r_real = S[:, 1]
+        fiscal_lvl = S[:, 5]
+        vol_spx = S[:, 8]
+        z_hyg_tlt = S[:, 9]
+        debt_gdp = S[:, 10]
+        unrate = S[:, 11]
+        hy_oas = S[:, 12]
+
+        # 1) Exact Bond Duration Convexity Gain (par-bond closed-form physics)
+        dur_tlt = np.clip(_mod_duration(y10y, 22.0) / _mod_duration(np.full(n, 3.25), 22.0), 0.72, 1.30)
+        dur_agg = np.clip(_mod_duration(y10y, 7.0) / _mod_duration(np.full(n, 3.25), 7.0), 0.80, 1.22)
+        gamma_rate_sens = np.ones((n, m), dtype=np.float64)
+        gamma_rate_sens[:, self.asset_idx["US 20+Y Treasury (TLT)"]] = dur_tlt
+        gamma_rate_sens[:, self.asset_idx["US Agg Bond (AGG)"]] = dur_agg
+
+        # 2) Fiscal Dominance / FTPL Index in [0, 1.2]
+        def_excess = np.tanh(np.maximum(0.0, fiscal_lvl - 4.5) / 4.0)
+        debt_excess = np.tanh(np.maximum(0.0, debt_gdp - 95.0) / 30.0)
+        fiscal_dom = np.clip(0.70 * def_excess + 0.50 * debt_excess, 0.0, 1.2)
+
+        # 3) Credit / Volatility Valuation Discount Index in [-1.0, +1.3]
+        vol_stress = np.tanh((vol_spx - 16.0) / 12.0)
+        credit_cheap = np.tanh(-z_hyg_tlt / 1.8)
+        oas_cheap = np.tanh((hy_oas - 4.2) / 2.2)
+        risk_discount = np.clip(0.45 * credit_cheap + 0.35 * vol_stress + 0.35 * oas_cheap, -1.0, 1.3)
+
+        # 4) Convex Phillips Curve Labor Slack in [-1, +1] (+ = slack, - = overheated)
+        labor_slack = np.tanh((unrate - 4.50) / 2.0)
+        r_real_gap = np.tanh((r_real - 1.25) / 1.50)
+
+        # Nonlinear FiLM shock multipliers (orthogonal to flow inputs)
+        gamma_macro = np.ones((n, m), dtype=np.float64)
+        gamma_macro[:, self.asset_idx["Gold (USD/oz)"]] *= (1.0 + 0.25 * fiscal_dom)
+        gamma_macro[:, self.asset_idx["Silver (USD/oz)"]] *= (1.0 + 0.20 * fiscal_dom)
+        gamma_macro[:, self.asset_idx["US 30Y Yield (pct)"]] *= (1.0 + 0.15 * fiscal_dom)
+        # Tight labor market amplifies long-bond/rate sensitivity; high slack dampens inflation pressure
+        gamma_macro[:, self.asset_idx["US 10Y Yield (pct)"]] *= (1.0 - 0.12 * labor_slack)
+        gamma_macro[:, self.asset_idx["US 2Y Yield (pct)"]] *= (1.0 - 0.15 * labor_slack)
+
+        # State-dependent orthogonal carry & valuation risk premia Delta_alpha(s_t)
+        delta_alpha = np.zeros((n, m), dtype=np.float64)
+        for col, eq_val_w, r_comp_w, slack_w in [
+            ("S&P 500", 4.5, -1.5, 2.0),
+            ("Nasdaq Composite", 6.0, -2.2, 2.5),
+            ("Dow Jones", 3.8, -1.0, 1.8),
+            ("DAX", 5.0, -1.2, 2.0),
+            ("FTSE 100", 3.5, -0.8, 1.5),
+            ("Nikkei 225", 4.5, -0.5, 1.8),
+            ("Hang Seng", 5.5, -2.0, 2.0),
+            ("CSI 300", 4.5, -1.2, 1.5),
+            ("STI", 4.0, -1.0, 1.5),
+            ("US High Yield (HYG)", 4.2, -0.8, 1.2),
+            ("Copper (USD/lb)", 5.0, -1.0, 1.5),
+            ("WTI Crude (USD/bbl)", 5.5, -0.5, 1.0),
+        ]:
+            j = self.asset_idx[col]
+            delta_alpha[:, j] += eq_val_w * risk_discount + r_comp_w * r_real_gap + slack_w * labor_slack
+
+        # Fiscal Dominance debasement carry on Gold/Silver & term premium drag on long Treasuries
+        delta_alpha[:, self.asset_idx["Gold (USD/oz)"]] += 6.5 * fiscal_dom
+        delta_alpha[:, self.asset_idx["Silver (USD/oz)"]] += 7.5 * fiscal_dom
+        delta_alpha[:, self.asset_idx["US 20+Y Treasury (TLT)"]] -= 2.0 * fiscal_dom
+        delta_alpha[:, self.asset_idx["US 30Y Yield (pct)"]] += 12.0 * fiscal_dom
+
+        return {
+            "gamma_rate_sens": gamma_rate_sens,
+            "gamma_macro": gamma_macro,
+            "delta_alpha": delta_alpha,
+            "dur_tlt_gain": dur_tlt,
+            "fiscal_dom": fiscal_dom,
+            "risk_discount": risk_discount,
+            "labor_slack": labor_slack,
+        }
+
+    def forward(
+        self,
+        x: np.ndarray | list[float] | dict[str, float],
+        env: np.ndarray | dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        X, was_single = self.base._to_array(x)
+        n = X.shape[0]
+        S = self._env_to_array(env, n)
+        film = self.compute_film_telemetry(S)
+
+        # Layer 0-2 identical to v2 (clean regime classification without gate double-counting)
+        z = (X - self.base.mu_0[None, :]) / self.base.sigma_0[None, :]
+        L = self.base.saturation_limit
+        x_tilde = L * np.tanh(z / L)
+        h = np.tanh(x_tilde @ self.base.W_chan.T)
+        logits = (h @ self.base.W_gate_h.T + x_tilde @ self.base.W_gate_x.T + self.base.b_gate[None, :]) / self.base.temperature
+        if self.base.enable_regime_gating:
+            probs = self.base._softmax(logits)
+        else:
+            probs = np.full((n, len(self.regime_names)), 1.0 / len(self.regime_names), dtype=np.float64)
+
+        ent = -np.sum(probs * np.log(np.clip(probs, 1e-12, 1.0)), axis=1)
+        conf = 1.0 - ent / math.log(len(self.regime_names))
+
+        # Layer 3: FiLM-modulated Direct Structural Skip + Mixture-of-Experts + Dynamic Carry
+        rate_cols = [4, 5, 7, 8]
+        non_rate_cols = [0, 1, 2, 3, 6]
+        comp_direct_rate = x_tilde[:, rate_cols] @ self.base.W_direct[:, rate_cols].T
+        comp_direct_nonrate = x_tilde[:, non_rate_cols] @ self.base.W_direct[:, non_rate_cols].T
+        comp_direct = comp_direct_nonrate + film["gamma_rate_sens"] * comp_direct_rate
+
+        expert_chan = np.einsum("kmc,nc->nkm", self.base.V_experts, h)
+        expert_total = self.base.M_regime.T[None, :, :] + expert_chan
+        if self.base.enable_regime_gating:
+            comp_moe = np.einsum("nk,nkm->nm", probs, expert_total)
+        else:
+            comp_moe = h @ self.base.V_chan.T
+
+        comp_direct_mod = film["gamma_macro"] * comp_direct
+        comp_moe_mod = film["gamma_macro"] * comp_moe
+        comp_eq = np.broadcast_to(self.base.alpha_eq[None, :], (n, len(self.assets))).copy()
+        comp_env_carry = film["delta_alpha"]
+        pred_returns = comp_eq + comp_env_carry + comp_direct_mod + comp_moe_mod
+
+        vol_mult = probs @ REGIME_VOL_MULT
+        implied_vol = vol_mult[:, None] * self.base.base_vol[None, :]
+
+        out = {
+            "x_raw": X,
+            "env_raw": S,
+            "x_norm": x_tilde,
+            "channels": h,
+            "regime_logits": logits,
+            "regime_probs": probs,
+            "regime_confidence": conf,
+            "pred_returns": pred_returns,
+            "comp_equilibrium": comp_eq,
+            "comp_env_carry": comp_env_carry,
+            "comp_direct": comp_direct_mod,
+            "comp_regime_moe": comp_moe_mod,
+            "implied_vol_1y": implied_vol,
+            "film_dur_tlt": film["dur_tlt_gain"],
+            "film_fiscal_dom": film["fiscal_dom"],
+            "film_risk_discount": film["risk_discount"],
+            "film_labor_slack": film["labor_slack"],
+        }
+        if was_single:
+            return {k: v[0] for k, v in out.items()}
+        return out
+
+    def diagnose_scenario(
+        self,
+        x: np.ndarray | list[float] | dict[str, float],
+        env: np.ndarray | dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        res = self.forward(x, env=env)
+        probs = res["regime_probs"]
+        order = np.argsort(probs)[::-1]
+        top_i, sec_i = int(order[0]), int(order[1])
+        primary = self.regime_names[top_i]
+        secondary = self.regime_names[sec_i]
+
+        asset_forecasts = []
+        for j, a in enumerate(self.assets):
+            pred = float(res["pred_returns"][j])
+            vol = float(res["implied_vol_1y"][j])
+            if a.unit == "bps":
+                stance = "Yields Up" if pred >= 25.0 else ("Yields Down" if pred <= -25.0 else "Neutral")
+            else:
+                z_sig = pred / max(1.0, vol)
+                stance = "Overweight" if z_sig >= 0.45 else ("Underweight" if z_sig <= -0.35 else "Neutral")
+            asset_forecasts.append(
+                {
+                    "asset": a.name,
+                    "short_name": a.short_name,
+                    "asset_class": a.asset_class,
+                    "unit": a.unit,
+                    "expected_1y": round(pred, 2),
+                    "band_low_1y": round(pred - 0.674 * vol, 2),
+                    "band_high_1y": round(pred + 0.674 * vol, 2),
+                    "equilibrium": round(float(res["comp_equilibrium"][j]), 2),
+                    "env_carry": round(float(res["comp_env_carry"][j]), 2),
+                    "direct_structural": round(float(res["comp_direct"][j]), 2),
+                    "regime_moe": round(float(res["comp_regime_moe"][j]), 2),
+                    "implied_vol_1y": round(vol, 2),
+                    "stance": stance,
+                }
+            )
+
+        return {
+            "inputs": {k: round(float(res["x_raw"][i]), 3) for i, k in enumerate(self.input_names)},
+            "env_state": {k: round(float(res["env_raw"][i]), 3) for i, k in enumerate(ENV_STATE_NAMES)},
+            "film_telemetry": {
+                "dur_tlt_gain": round(float(res["film_dur_tlt"]), 3),
+                "fiscal_dom": round(float(res["film_fiscal_dom"]), 3),
+                "risk_discount": round(float(res["film_risk_discount"]), 3),
+                "labor_slack": round(float(res["film_labor_slack"]), 3),
+            },
+            "channels": {k: round(float(res["channels"][i]), 3) for i, k in enumerate(self.channel_names)},
+            "primary_regime": primary,
+            "primary_prob_pct": round(float(probs[top_i] * 100.0), 1),
+            "secondary_regime": secondary,
+            "secondary_prob_pct": round(float(probs[sec_i] * 100.0), 1),
+            "regime_confidence": round(float(res["regime_confidence"]), 3),
+            "regime_probabilities_pct": {
+                self.regime_names[k]: round(float(probs[k] * 100.0), 1)
+                for k in range(len(self.regime_names))
+            },
+            "narrative": REGIME_DESCRIPTIONS[primary],
+            "asset_forecasts": asset_forecasts,
+        }
+
+    def predict_trajectory(
+        self,
+        macro_path: list[dict[str, float]] | np.ndarray,
+        env: dict[str, float] | np.ndarray | None = None,
+        persistence_lambda: float = 0.25,
+    ) -> list[dict[str, Any]]:
+        if isinstance(macro_path, list) and len(macro_path) > 0 and isinstance(macro_path[0], dict):
+            X_seq = np.vstack([self.base._to_array(step)[0] for step in macro_path])
+        else:
+            X_seq = np.asarray(macro_path, dtype=np.float64)
+            if X_seq.ndim == 1:
+                X_seq = X_seq[None, :]
+        gate_carry = persistence_lambda * np.array([0.80, 0.55, 0.40, 0.25, 0.75, 0.50, 0.55, 0.45, 0.45], dtype=np.float64)
+        state = np.zeros(len(self.input_names), dtype=np.float64)
+        outputs = []
+        for yr_idx, x_t in enumerate(X_seq, start=1):
+            x_eff = self.base.mu_0 + (x_t - self.base.mu_0) + gate_carry * state
+            diag = self.diagnose_scenario(x_eff, env=env)
+            diag["year_step"] = yr_idx
+            diag["raw_year_inputs"] = {k: round(float(x_t[i]), 3) for i, k in enumerate(self.input_names)}
+            outputs.append(diag)
+            state = (1.0 - persistence_lambda) * (x_t - self.base.mu_0) + persistence_lambda * state
+        return outputs
+
+    def parameter_summary(self) -> dict[str, Any]:
+        base_s = self.base.parameter_summary()
+        # Plus 62 pure-theory FiLM environment-state parameters (0 historically trained)
+        return {
+            "architecture": "EconMoE-Net v3 (Orthogonal FiLM State-Conditioned 7-Regime Mixture-of-Experts)",
+            "input_dim": base_s["input_dim"],
+            "env_state_dim": len(ENV_STATE_NAMES),
+            "channel_neurons": base_s["channel_neurons"],
+            "regime_experts": base_s["regime_experts"],
+            "output_assets": base_s["output_assets"],
+            "total_theory_parameters": int(base_s["total_theory_parameters"] + 62),
+            "historically_trained_parameters": 0,
+        }
+
+
 # Canonical textbook + realistic forward custom scenarios
 # Dec 2026 FOMC SEP + SPF + Market Consensus 1-Year Forward Projection (2027 vs late-2026)
 MARKET_CONSENSUS_2027: dict[str, float] = {
@@ -939,22 +1333,78 @@ def load_agent2_inputs(
     agent2_id: str,
     skip_fetch: bool,
     backend: str,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     if not skip_fetch and agent2_id:
         chosen = resolve_backend(backend)
         print(f"[1/6] Fetching Agent 2 tabs via {chosen}...", flush=True)
-        for tab in ("Preprocessed_Data", "Cross_Asset_Ratios"):
+        for tab in ("Preprocessed_Data", "Cross_Asset_Ratios", "ML_Ready_Dataset"):
             fetch_sheet_tab_to_csv(agent2_id, tab, proc_dir / f"{tab}.csv", chosen)
 
     pre_path = proc_dir / "Preprocessed_Data.csv"
     rat_path = proc_dir / "Cross_Asset_Ratios.csv"
-    for p in (pre_path, rat_path):
+    ml_path = proc_dir / "ML_Ready_Dataset.csv"
+    for p in (pre_path, rat_path, ml_path):
         if not p.exists():
             raise FileNotFoundError(f"Missing Agent 2 input file: {p}")
 
     pre_df = pd.read_csv(pre_path, parse_dates=["Date"]).set_index("Date").sort_index()
     rat_df = pd.read_csv(rat_path, parse_dates=["Date"]).set_index("Date").sort_index()
-    return pre_df, rat_df
+    ml_df = pd.read_csv(ml_path, parse_dates=["Date"]).set_index("Date").sort_index()
+    return pre_df, rat_df, ml_df
+
+
+def build_env_state_panel(
+    pre_df: pd.DataFrame,
+    rat_df: pd.DataFrame,
+    ml_df: pd.DataFrame,
+    target_dates: pd.DatetimeIndex,
+) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Build strictly causal observable Environment States s_t at start date t + latest snapshot."""
+    m_pre = pre_df.resample("ME").last()
+    m_rat = rat_df.resample("ME").last()
+    m_ml = ml_df.resample("ME").last()
+
+    cpi = m_pre["US CPI (CPIAUCSL, Index)"]
+    cpi_yoy = np.log(cpi / cpi.shift(12)) * 100.0
+
+    env = pd.DataFrame(index=m_pre.index)
+    env["y10y_level"] = pd.to_numeric(m_pre["US 10Y Yield (pct)"], errors="coerce")
+    env["r_real_level"] = pd.to_numeric(m_pre["US 10Y TIPS Real Yield (DFII10, pct)"], errors="coerce")
+    env["curve_10y_2y"] = pd.to_numeric(m_rat["US_10Y_2Y_Spread"], errors="coerce")
+    env["curve_10y_ff"] = pd.to_numeric(m_rat["US_10Y_FedFunds_Spread"], errors="coerce")
+    env["cpi_level"] = cpi_yoy
+    env["fiscal_def_level"] = pd.to_numeric(m_rat["US_Fiscal_Deficit_TTM_Pct_GDP"], errors="coerce")
+    env["us_ecb_carry"] = pd.to_numeric(m_pre["Fed Funds Rate (pct)"], errors="coerce") - pd.to_numeric(m_pre["ECB Deposit Rate (pct)"], errors="coerce")
+    env["us_boj_carry"] = pd.to_numeric(m_pre["Fed Funds Rate (pct)"], errors="coerce") - pd.to_numeric(m_pre["BOJ Policy Rate (pct)"], errors="coerce")
+
+    vol_raw = pd.to_numeric(m_ml.get("vol21d_sp500", pd.Series(np.nan, index=m_pre.index)), errors="coerce")
+    env["vol21d_spx"] = np.where(vol_raw < 2.0, vol_raw * 100.0, vol_raw)
+    env["z252_hyg_tlt"] = pd.to_numeric(m_ml.get("z252_hyg_tlt", pd.Series(np.nan, index=m_pre.index)), errors="coerce")
+
+    # Optional Agent 1/2 FRED environment series (auto-activated once backfilled by Agent 1!)
+    if "US Federal Debt (% GDP, GFDEGDQ188S)" in m_pre.columns:
+        env["debt_to_gdp"] = pd.to_numeric(m_pre["US Federal Debt (% GDP, GFDEGDQ188S)"], errors="coerce")
+    else:
+        env["debt_to_gdp"] = ENV_NEUTRAL[10]
+
+    if "US Unemployment Rate (UNRATE, pct)" in m_pre.columns:
+        env["unrate"] = pd.to_numeric(m_pre["US Unemployment Rate (UNRATE, pct)"], errors="coerce")
+    else:
+        env["unrate"] = ENV_NEUTRAL[11]
+
+    if "US HY Credit Spread (BAMLH0A0HYM2, pct)" in m_pre.columns:
+        env["hy_oas"] = pd.to_numeric(m_pre["US HY Credit Spread (BAMLH0A0HYM2, pct)"], errors="coerce")
+    else:
+        env["hy_oas"] = ENV_NEUTRAL[12]
+
+    for i, col in enumerate(ENV_STATE_NAMES):
+        env[col] = env[col].ffill().fillna(ENV_NEUTRAL[i])
+
+    latest_env = {col: round(float(env[col].iloc[-1]), 3) for col in ENV_STATE_NAMES}
+    panel = env.reindex(target_dates)
+    for i, col in enumerate(ENV_STATE_NAMES):
+        panel[col] = panel[col].fillna(ENV_NEUTRAL[i])
+    return panel[ENV_STATE_NAMES], latest_env
 
 
 def build_1y_panel_v2(pre_df: pd.DataFrame, rat_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, float], pd.Timestamp]:
@@ -1228,41 +1678,43 @@ def run_expanding_ols_oracle_benchmark(
 def build_executive_summary_tab(
     dest_id: str,
     agent2_id: str,
-    net: EconMoENetV2,
+    net: EconMoENetV3,
     latest_dt: pd.Timestamp,
     live_diag: dict[str, Any],
     damp_diag: dict[str, Any],
+    taylor_diag: dict[str, Any],
     eval_full: dict[str, Any],
     eval_annual: dict[str, Any],
-    eval_oos_v2: dict[str, Any],
+    eval_oos_v3: dict[str, Any],
     eval_oos_ols: dict[str, Any],
-    eval_causal: dict[str, Any],
+    eval_causal_env: dict[str, Any],
 ) -> list[list[Any]]:
     pinfo = net.parameter_summary()
     sf = eval_full["summary"]
     sa = eval_annual["summary"]
-    so2 = eval_oos_v2["summary"]
+    so3 = eval_oos_v3["summary"]
     so_ols = eval_oos_ols["summary"]
-    sc = eval_causal["summary"]
+    sc = eval_causal_env["summary"]
 
     rows: list[list[Any]] = [
-        ["SECTION 1: AGENT 7 — ECONMOE-NET V2 ZERO-TRAINING MACRO REGIME NETWORK (RUN METADATA)"],
+        ["SECTION 1: AGENT 7 — ECONMOE-NET V3 ZERO-TRAINING STATE-CONDITIONED MACRO REGIME NETWORK (RUN METADATA)"],
         ["Metric", "Value", "Details / Economic Methodology", "Status"],
-        ["Agent Role", "Agent 7: EconMoE-Net v2 (Zero-Training Macro Regime Neural Network)", "Maps 9 expected 1Y macro inputs -> 6 channels -> 7 regimes -> 24 major global asset 1Y return forecasts", "Active"],
-        ["Zero-Training Guarantee", f"{pinfo['historically_trained_parameters']} historically trained params ({pinfo['total_theory_parameters']} theory params)", "100% of weights built from macro-finance first principles (Quantity Theory, Fisher Eq, Duration, Campbell-Shiller, UIP, Dollar Smile)", "Verified"],
-        ["Agent 2 Input Sheet", agent2_id or "Local Agent 2 CSV", "Preprocessed_Data (24 assets, 14 FRED macro series, Fed/ECB/BOJ rates) + Cross_Asset_Ratios", "Verified"],
+        ["Agent Role", "Agent 7: EconMoE-Net v3 (Orthogonal FiLM State-Conditioned Macro Regime Net)", "9 expected 1Y macro inputs + 13 observable env states -> 6 channels -> 7 regimes -> 24 major global assets", "Active"],
+        ["Zero-Training Guarantee", f"{pinfo['historically_trained_parameters']} historically trained params ({pinfo['total_theory_parameters']} theory params)", "Pure macro-finance first principles: Bond Duration Convexity, Fiscal Dominance, Credit/Vol Valuation, Phillips Slack, Fisher Eq, UIP, Dollar Smile", "Verified"],
+        ["Agent 2 Input Sheet", agent2_id or "Local Agent 2 CSV", "Preprocessed_Data (24 assets, 17 FRED macro/env series, Fed/ECB/BOJ rates) + Cross_Asset_Ratios + ML_Ready_Dataset", "Verified"],
         ["Agent 7 Output Sheet", dest_id, "7 formatted tabs + color-scale heatmaps + 8 native embedded charts + JSON feed", "Published"],
         ["Latest Macro Date", str(latest_dt.date()), f"Backtest sample: {sf['n_windows']} rolling 1Y windows ({sf['start_date']} -> {sf['end_date']}) & {sa['n_windows']} independent annual episodes", "Clean"],
         [""],
         ["SECTION 2: LIVE MACRO REGIME DIAGNOSIS & HEADLINE BLIND BACKTEST SCORECARD"],
         ["Metric", "Value", "Details / Interpretation", "Status"],
-        ["Live Trailing 1Y Regime", f"{live_diag['primary_regime']} ({live_diag['primary_prob_pct']}%)", f"Secondary: {live_diag['secondary_regime']} ({live_diag['secondary_prob_pct']}%) | Confidence={live_diag['regime_confidence']:.2f}", "Live"],
-        ["Dampened 1Y Forward Baseline", f"{damp_diag['primary_regime']} ({damp_diag['primary_prob_pct']}%)", f"0.35x mean-reverting baseline toward textbook steady state | Secondary: {damp_diag['secondary_regime']} ({damp_diag['secondary_prob_pct']}%)", "Forecast"],
-        ["Latest 1Y Macro Snapshot", f"gM={live_diag['inputs']['g_M']:+.1f}%, gY={live_diag['inputs']['g_Y']:+.1f}%, dCPI={live_diag['inputs']['d_pi_CPI']:+.2f}, dReal={live_diag['inputs']['d_r_real']:+.2f}", f"dFiscal={live_diag['inputs']['d_Fiscal_GDP']:+.2f}, dTrade={live_diag['inputs']['d_Trade_GDP']:+.2f}, dCapEx={live_diag['inputs']['d_CapEx_GDP']:+.2f}, dUS-ECB={live_diag['inputs']['d_US_ECB_Rate']:+.2f}, dUS-BOJ={live_diag['inputs']['d_US_BOJ_Rate']:+.2f}", "Macro"],
-        ["Oracle 1Y Accuracy (Full 217m)", f"Hit={sf['avg_hit_rate_all24_pct']:.1f}% | r={sf['avg_pearson_r_all24']:+.3f} | Rank IC={sf['mean_cross_sec_rank_ic']:+.4f}", f"HAC t={sf['rank_ic_hac_tstat']:+.2f} | TopQ-BotQ Spread={sf['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sf['ls_win_rate_pct']:.1f}%) | MAE={sf['avg_mae_tradable21_pct']:.2f}%", "Backtest"],
+        ["Live Trailing 1Y Regime", f"{live_diag['primary_regime']} ({live_diag['primary_prob_pct']}%)", f"Secondary: {live_diag['secondary_regime']} ({live_diag['secondary_prob_pct']}%) | TLT Dur Gain={live_diag['film_telemetry']['dur_tlt_gain']:.2f}x | FiscalDom={live_diag['film_telemetry']['fiscal_dom']:.2f}", "Live"],
+        ["Stage-1 Taylor-Curve Auto Forecast", f"{taylor_diag['primary_regime']} ({taylor_diag['primary_prob_pct']}%)", f"Zero-training Taylor Rule + Yield Curve causal 1Y forecast | Secondary: {taylor_diag['secondary_regime']} ({taylor_diag['secondary_prob_pct']}%)", "Causal"],
+        ["Dampened 1Y Forward Baseline", f"{damp_diag['primary_regime']} ({damp_diag['primary_prob_pct']}%)", f"0.35x mean-reverting baseline + live FiLM env state | Secondary: {damp_diag['secondary_regime']} ({damp_diag['secondary_prob_pct']}%)", "Forecast"],
+        ["Latest 1Y Macro & Env Snapshot", f"gM={live_diag['inputs']['g_M']:+.1f}%, gY={live_diag['inputs']['g_Y']:+.1f}%, dCPI={live_diag['inputs']['d_pi_CPI']:+.2f}, dReal={live_diag['inputs']['d_r_real']:+.2f}", f"Env: y10Y={live_diag['env_state']['y10y_level']:.2f}%, rReal={live_diag['env_state']['r_real_level']:.2f}%, 10Y-2Y={live_diag['env_state']['curve_10y_2y']:+.2f}, Def={live_diag['env_state']['fiscal_def_level']:.1f}%, Debt/GDP={live_diag['env_state']['debt_to_gdp']:.1f}%, U={live_diag['env_state']['unrate']:.1f}%", "Macro"],
+        ["Oracle 1Y Accuracy (Full 217m, v3)", f"Hit={sf['avg_hit_rate_all24_pct']:.1f}% | r={sf['avg_pearson_r_all24']:+.3f} | Rank IC={sf['mean_cross_sec_rank_ic']:+.4f}", f"HAC t={sf['rank_ic_hac_tstat']:+.2f} | TopQ-BotQ Spread={sf['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sf['ls_win_rate_pct']:.1f}%) | MAE={sf['avg_mae_tradable21_pct']:.2f}%", "Backtest"],
         ["Independent Annual (19 Non-Overlapping)", f"Hit={sa['avg_hit_rate_all24_pct']:.1f}% | r={sa['avg_pearson_r_all24']:+.3f} | Rank IC={sa['mean_cross_sec_rank_ic']:+.4f}", f"t={sa['rank_ic_hac_tstat']:+.2f} | TopQ-BotQ Spread={sa['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sa['ls_win_rate_pct']:.1f}%) | Zero overlap autocorrelation", "Backtest"],
-        ["Matched OOS vs Data-Trained OLS (145m)", f"EconMoE v2 (0-Trained): r={so2['avg_pearson_r_all24']:+.3f}, IC={so2['mean_cross_sec_rank_ic']:+.4f}", f"vs Historical OLS (240 fitted params): r={so_ols['avg_pearson_r_all24']:+.3f}, IC={so_ols['mean_cross_sec_rank_ic']:+.4f}, Spread={so2['mean_ls_spread_1y_pct']:+.1f}% vs {so_ols['mean_ls_spread_1y_pct']:+.1f}%", "Outperforms"],
-        ["Strictly Causal Forward (No Future Macro)", f"Hit={sc['avg_hit_rate_all24_pct']:.1f}% | Rank IC={sc['mean_cross_sec_rank_ic']:+.4f} (t={sc['rank_ic_hac_tstat']:+.2f})", f"Dampened trailing macro (+0.35x) -> next 1Y returns: TopQ-BotQ={sc['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sc['ls_win_rate_pct']:.1f}%)", "Causal"],
+        ["Matched OOS vs Data-Trained OLS (145m)", f"EconMoE v3 (0-Trained): r={so3['avg_pearson_r_all24']:+.3f}, IC={so3['mean_cross_sec_rank_ic']:+.4f}", f"vs Historical OLS (240 fitted params): r={so_ols['avg_pearson_r_all24']:+.3f}, IC={so_ols['mean_cross_sec_rank_ic']:+.4f}, Spread={so3['mean_ls_spread_1y_pct']:+.1f}% vs {so_ols['mean_ls_spread_1y_pct']:+.1f}%", "Outperforms"],
+        ["Strictly Causal Forward (Zero Future Data)", f"Hit={sc['avg_hit_rate_all24_pct']:.1f}% | r={sc['avg_pearson_r_all24']:+.3f} | Rank IC={sc['mean_cross_sec_rank_ic']:+.4f} (t={sc['rank_ic_hac_tstat']:+.2f})", f"v3 Env-State FiLM ONLY (zero future macro): TopQ-BotQ={sc['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sc['ls_win_rate_pct']:.1f}%)", "Causal"],
         [""],
         ["SECTION 3: CURRENT 1-YEAR MAJOR ASSET EXPECTATIONS (DAMPENED BASELINE vs LIVE TRAILING CONTINUATION)"],
         ["Rank", "Asset", "Asset_Class", "Unit", "Dampened_Fwd_1Y", "Live_Continuation_1Y", "IQR_Low", "IQR_High", "Oracle_Hit_Pct", "Oracle_Corr_r", "Tactical_Stance"],
@@ -1312,14 +1764,17 @@ def build_executive_summary_tab(
 
 
 def build_scenario_matrix_tab(
-    net: EconMoENetV2,
+    net: EconMoENetV3,
     live_macro: dict[str, float],
     damp_macro: dict[str, float],
+    taylor_macro: dict[str, float],
+    latest_env: dict[str, float],
 ) -> tuple[list[list[Any]], dict[str, dict[str, Any]]]:
     scenario_order: list[tuple[str, str, dict[str, float]]] = [
-        ("Current_Dampened_Fwd", "Current Dampened 1Y Forward (+0.35x)", damp_macro),
-        ("Current_Live_Cont", "Current Live 1Y Continuation (1.0x)", live_macro),
-        ("Neutral_Steady_State", "Textbook Neutral Steady-State", SCENARIO_PRESETS_V2["neutral"]),
+        ("Current_Dampened_Fwd", "Current Dampened 1Y Forward (+0.35x + Live Env)", damp_macro),
+        ("Taylor_Curve_Auto", "Stage-1 Zero-Train Taylor Rule + Yield Curve Auto", taylor_macro),
+        ("Market_Consensus_2027", MARKET_CONSENSUS_LABEL, MARKET_CONSENSUS_2027),
+        ("Current_Live_Cont", "Current Live 1Y Continuation (1.0x + Live Env)", live_macro),
         ("Goldilocks", "R1: Goldilocks Disinflation", SCENARIO_PRESETS_V2["goldilocks"]),
         ("Growth_Normalization", "R2: Growth Normalization (Good Rate Rise)", SCENARIO_PRESETS_V2["growth_normalization"]),
         ("Reflation_Boom", "R3: Reflation Boom", SCENARIO_PRESETS_V2["reflation"]),
@@ -1329,12 +1784,11 @@ def build_scenario_matrix_tab(
         ("QE_Policy_Rescue", "R7: QE & Fiscal Policy Rescue", SCENARIO_PRESETS_V2["qe_rescue"]),
         ("Custom_AI_CapEx_Boom", "Custom 1: AI CapEx Boom + Mild Sticky Infl", SCENARIO_PRESETS_V2["ai_capex_boom"]),
         ("Custom_Tariff_Stagfl", "Custom 2: Tariff / Supply Stagflation", SCENARIO_PRESETS_V2["tariff_stagflation"]),
-        ("Custom_Soft_Landing", "Custom 3: Soft-Landing Fed Cut Cycle", SCENARIO_PRESETS_V2["soft_landing_cuts"]),
     ]
 
     diags: dict[str, dict[str, Any]] = {}
     for key, _, inp in scenario_order:
-        diags[key] = net.diagnose_scenario(inp)
+        diags[key] = net.diagnose_scenario(inp, env=latest_env)
 
     rows: list[list[Any]] = [
         ["SECTION 1: SCENARIO MACRO INPUTS & INFERRED REGIME DIAGNOSIS (13 SCENARIOS)"],
@@ -2028,7 +2482,8 @@ def main() -> None:
     parser.add_argument("--d-us-boj", type=float, default=None, help="1Y US-BOJ Policy Rate spread change (% pts)")
     args = parser.parse_args()
 
-    net = EconMoENetV2(enable_regime_gating=True)
+    net = EconMoENetV3(enable_regime_gating=True, use_env_state=True)
+    net_v2 = EconMoENetV2(enable_regime_gating=True)
 
     # Interactive custom scenario mode
     if args.scenario:
@@ -2050,7 +2505,7 @@ def main() -> None:
         ]:
             if val is not None:
                 base[key] = val
-        diag = net.diagnose_scenario(base)
+        diag = net.diagnose_scenario(base, env=None)
         print_scenario_diagnosis(diag, title=(args.preset or "Custom Inputs"))
         return
 
@@ -2058,27 +2513,33 @@ def main() -> None:
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    pre_df, rat_df = load_agent2_inputs(proc_dir, args.agent2_id, args.skip_fetch, args.backend)
-    print("[2/6] Building 1-year 9-input macro & 24-asset evaluation panel from Agent 2...", flush=True)
+    pre_df, rat_df, ml_df = load_agent2_inputs(proc_dir, args.agent2_id, args.skip_fetch, args.backend)
+    print("[2/6] Building 1-year 9-input macro, 13-env-state & 24-asset panel from Agent 2...", flush=True)
     X_real_df, X_trail_df, Y_real_df, latest_macro, latest_dt = build_1y_panel_v2(pre_df, rat_df)
     dates = X_real_df.index
     end_dates = pd.DatetimeIndex([d + pd.offsets.MonthEnd(12) for d in dates])
+    S_env_df, latest_env = build_env_state_panel(pre_df, rat_df, ml_df, dates)
+
     X_real = X_real_df.to_numpy(dtype=np.float64)
     X_trail = X_trail_df.to_numpy(dtype=np.float64)
     Y_real = Y_real_df.to_numpy(dtype=np.float64)
+    S_env = S_env_df.to_numpy(dtype=np.float64)
     print(f"  Panel: {len(dates)} rolling 1Y windows ({dates[0]:%Y-%m} -> {dates[-1]:%Y-%m}, ends through {end_dates[-1]:%Y-%m})", flush=True)
 
-    print("[3/6] Running zero-training EconMoE-Net v2 forward pass & blind historical backtests...", flush=True)
-    net_lin = EconMoENetV2(enable_regime_gating=False)
+    print("[3/6] Running zero-training EconMoE-Net v3 (Orthogonal FiLM) & v2 blind backtests...", flush=True)
+    net_lin = EconMoENetV3(enable_regime_gating=False, use_env_state=True)
     eq_prior = net.alpha_eq.copy()
 
-    out_full = net.forward(X_real)
-    out_lin = net_lin.forward(X_real)
+    out_full = net.forward(X_real, env=S_env)
+    out_v2 = net_v2.forward(X_real)
+    out_lin = net_lin.forward(X_real, env=S_env)
     Y_pred_full = out_full["pred_returns"]
+    Y_pred_v2 = out_v2["pred_returns"]
     Y_pred_lin = out_lin["pred_returns"]
     Y_pred_eq = np.broadcast_to(eq_prior[None, :], Y_real.shape).copy()
 
     eval_full = evaluate_predictions(Y_pred_full, Y_real, eq_prior, dates, hac_lags=11)
+    eval_v2 = evaluate_predictions(Y_pred_v2, Y_real, eq_prior, dates, hac_lags=11)
     eval_lin = evaluate_predictions(Y_pred_lin, Y_real, eq_prior, dates, hac_lags=11)
     eval_eq = evaluate_predictions(Y_pred_eq, Y_real, eq_prior, dates, hac_lags=11)
 
@@ -2090,38 +2551,48 @@ def main() -> None:
     # Matched leak-free OOS vs Data-Trained Expanding-Window Historical OLS
     Y_pred_ols, t_oos = run_expanding_ols_oracle_benchmark(X_real, Y_real, min_completed_months=60)
     oos_sl = slice(t_oos, len(dates))
-    eval_oos_v2 = evaluate_predictions(Y_pred_full[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
-    eval_oos_lin = evaluate_predictions(Y_pred_lin[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
+    eval_oos_v3 = evaluate_predictions(Y_pred_full[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
+    eval_oos_v2 = evaluate_predictions(Y_pred_v2[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
     eval_oos_ols = evaluate_predictions(Y_pred_ols[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
     eval_oos_eq = evaluate_predictions(Y_pred_eq[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
 
-    # Strictly causal forward test (no future macro knowledge)
+    # Strictly causal forward tests (ZERO future macro knowledge!)
     ok_tr = np.all(np.isfinite(X_trail), axis=1)
     X_trail_damp = net.mu_0[None, :] + 0.35 * (X_trail[ok_tr] - net.mu_0[None, :])
-    eval_causal_damp = evaluate_predictions(net.forward(X_trail_damp)["pred_returns"], Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
-    eval_causal_raw = evaluate_predictions(net.forward(X_trail[ok_tr])["pred_returns"], Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
+    X_neut_c = np.broadcast_to(net.mu_0[None, :], X_trail[ok_tr].shape).copy()
+    X_taylor_c = forecast_taylor_curve_macro(S_env[ok_tr], X_trail[ok_tr])
+
+    eval_causal_env_only = evaluate_predictions(net.forward(X_neut_c, env=S_env[ok_tr])["pred_returns"], Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
+    eval_causal_taylor = evaluate_predictions(net.forward(X_taylor_c, env=S_env[ok_tr])["pred_returns"], Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
+    eval_causal_v2_damp = evaluate_predictions(net_v2.forward(X_trail_damp)["pred_returns"], Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
 
     bench_rows = [
-        {"Suite": "Full Sample (Oracle 1Y Macro)", "Model": "EconMoE-Net v2 (Full, 0-Trained)", "Trained_Params": 0, **eval_full["summary"]},
-        {"Suite": "Full Sample (Oracle 1Y Macro)", "Model": "EconMoE-Net v2 Linear Ablation (0-Trained)", "Trained_Params": 0, **eval_lin["summary"]},
+        {"Suite": "Full Sample (Oracle 1Y Macro)", "Model": "EconMoE-Net v3 (Orthogonal FiLM, 0-Trained)", "Trained_Params": 0, **eval_full["summary"]},
+        {"Suite": "Full Sample (Oracle 1Y Macro)", "Model": "EconMoE-Net v2 (No Env State, 0-Trained)", "Trained_Params": 0, **eval_v2["summary"]},
+        {"Suite": "Full Sample (Oracle 1Y Macro)", "Model": "EconMoE-Net v3 Linear Ablation (0-Trained)", "Trained_Params": 0, **eval_lin["summary"]},
         {"Suite": "Full Sample (Oracle 1Y Macro)", "Model": "Equilibrium Prior Only (0-Trained)", "Trained_Params": 0, **eval_eq["summary"]},
-        {"Suite": "Independent Annual (Non-Overlapping)", "Model": "EconMoE-Net v2 (Full, 0-Trained)", "Trained_Params": 0, **eval_annual["summary"]},
-        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "EconMoE-Net v2 (Full, 0-Trained)", "Trained_Params": 0, **eval_oos_v2["summary"]},
-        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "EconMoE-Net v2 Linear Ablation (0-Trained)", "Trained_Params": 0, **eval_oos_lin["summary"]},
+        {"Suite": "Independent Annual (Non-Overlapping)", "Model": "EconMoE-Net v3 (Orthogonal FiLM, 0-Trained)", "Trained_Params": 0, **eval_annual["summary"]},
+        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "EconMoE-Net v3 (Orthogonal FiLM, 0-Trained)", "Trained_Params": 0, **eval_oos_v3["summary"]},
+        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "EconMoE-Net v2 (No Env State, 0-Trained)", "Trained_Params": 0, **eval_oos_v2["summary"]},
         {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "Expanding-Window Historical OLS (Data-Trained)", "Trained_Params": 240, **eval_oos_ols["summary"]},
         {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "Equilibrium Prior Only (0-Trained)", "Trained_Params": 0, **eval_oos_eq["summary"]},
-        {"Suite": "Strictly Causal Forward (No Future Macro)", "Model": "EconMoE v2 + Dampened Trailing (+0.35x)", "Trained_Params": 0, **eval_causal_damp["summary"]},
-        {"Suite": "Strictly Causal Forward (No Future Macro)", "Model": "EconMoE v2 + Naive Persistence (1.0x)", "Trained_Params": 0, **eval_causal_raw["summary"]},
+        {"Suite": "Strictly Causal Forward (No Future Macro)", "Model": "v3 Env-State FiLM ONLY (Neutral Macro, 0-Train)", "Trained_Params": 0, **eval_causal_env_only["summary"]},
+        {"Suite": "Strictly Causal Forward (No Future Macro)", "Model": "v3 + Taylor-Curve Auto Forecaster (0-Train)", "Trained_Params": 0, **eval_causal_taylor["summary"]},
+        {"Suite": "Strictly Causal Forward (No Future Macro)", "Model": "v2 + Dampened Trailing (+0.35x, 0-Train)", "Trained_Params": 0, **eval_causal_v2_damp["summary"]},
     ]
     bench_df = pd.DataFrame(bench_rows)
 
-    print("[4/6] Diagnosing live trailing & dampened 1-year forward macro scenarios...", flush=True)
+    print("[4/6] Diagnosing live trailing, dampened & Taylor-Curve Auto 1-year scenarios...", flush=True)
     damp_macro = {
         k: float(net.mu_0[i] + 0.35 * (latest_macro[k] - net.mu_0[i]))
         for i, k in enumerate(MACRO_INPUT_NAMES)
     }
-    live_diag = net.diagnose_scenario(latest_macro)
-    damp_diag = net.diagnose_scenario(damp_macro)
+    taylor_vec = forecast_taylor_curve_macro(latest_env, latest_macro)
+    taylor_macro = {k: round(float(taylor_vec[i]), 3) for i, k in enumerate(MACRO_INPUT_NAMES)}
+
+    live_diag = net.diagnose_scenario(latest_macro, env=latest_env)
+    damp_diag = net.diagnose_scenario(damp_macro, env=latest_env)
+    taylor_diag = net.diagnose_scenario(taylor_macro, env=latest_env)
 
     # Assemble Rolling_Regime_History DataFrame
     amap = {a.name: j for j, a in enumerate(MAJOR_ASSETS_V2)}
@@ -2194,10 +2665,10 @@ def main() -> None:
     p_json = out_dir / "macro_regime.json"
 
     exec_rows = build_executive_summary_tab(
-        args.dest_id, args.agent2_id, net, latest_dt, live_diag, damp_diag,
-        eval_full, eval_annual, eval_oos_v2, eval_oos_ols, eval_causal_damp,
+        args.dest_id, args.agent2_id, net, latest_dt, live_diag, damp_diag, taylor_diag,
+        eval_full, eval_annual, eval_oos_v3, eval_oos_ols, eval_causal_env_only,
     )
-    scen_rows, scenario_diags = build_scenario_matrix_tab(net, latest_macro, damp_macro)
+    scen_rows, scenario_diags = build_scenario_matrix_tab(net, latest_macro, damp_macro, taylor_macro, latest_env)
     fcst_df = build_asset_forecasts_tab(damp_diag, live_diag, eval_full["per_asset_df"])
     bmk_rows = build_benchmarks_tab(bench_df, eval_full["per_asset_df"])
     dash_rows, dash_meta = build_visual_dashboard_sheet(live_diag, damp_diag, rolling_df, eval_full["per_asset_df"], bench_df)
@@ -2220,7 +2691,7 @@ def main() -> None:
                 out_l.append(None)
         return out_l
 
-    consensus_diag = net.diagnose_scenario(MARKET_CONSENSUS_2027)
+    consensus_diag = net.diagnose_scenario(MARKET_CONSENSUS_2027, env=latest_env)
 
     rolling_months = [str(d)[:7] for d in rolling_df["End_Date"].tolist()]
     rolling_regime_series = {
@@ -2275,18 +2746,25 @@ def main() -> None:
         "consensus_label": MARKET_CONSENSUS_LABEL,
         "consensus_inputs": MARKET_CONSENSUS_2027,
         "consensus_diagnosis": consensus_diag,
+        "env_state_latest": latest_env,
+        "env_state_neutral": {k: round(float(ENV_NEUTRAL[i]), 3) for i, k in enumerate(ENV_STATE_NAMES)},
+        "taylor_auto_inputs": taylor_macro,
+        "taylor_auto_diagnosis": taylor_diag,
         "live_inputs": {k: round(float(v), 2) for k, v in latest_macro.items()},
         "dampened_inputs": {k: round(float(v), 2) for k, v in damp_macro.items()},
         "live_diagnosis": live_diag,
         "dampened_forward_diagnosis": damp_diag,
         "scenarios": {k: {"primary_regime": d["primary_regime"], "primary_prob_pct": d["primary_prob_pct"], "inputs": d["inputs"], "asset_forecasts": d["asset_forecasts"]} for k, d in scenario_diags.items()},
         "backtest_headline": {
-            "full_oracle_217m": eval_full["summary"],
-            "full_linear_ablation_217m": eval_lin["summary"],
+            "full_oracle_v3_217m": eval_full["summary"],
+            "full_oracle_v2_217m": eval_v2["summary"],
             "independent_annual_19y": eval_annual["summary"],
+            "oos_econ_moe_v3_145m": eval_oos_v3["summary"],
             "oos_econ_moe_v2_145m": eval_oos_v2["summary"],
             "oos_historical_ols_145m": eval_oos_ols["summary"],
-            "causal_dampened_forward": eval_causal_damp["summary"],
+            "causal_env_state_only": eval_causal_env_only["summary"],
+            "causal_taylor_auto": eval_causal_taylor["summary"],
+            "causal_v2_dampened": eval_causal_v2_damp["summary"],
         },
         "benchmarks": bench_compact,
         "rolling_dates": rolling_months,

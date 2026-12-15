@@ -71,6 +71,7 @@ RATE_MARKET_COLS = [
     "US 10Y Yield (pct)",
     "US 30Y Yield (pct)",
     "US 10Y TIPS Real Yield (DFII10, pct)",
+    "US HY Credit Spread (BAMLH0A0HYM2, pct)",
     "SG SORA (pct)",
     "SG 10Y Yield (pct)",
     "HK 1M HIBOR (pct)",
@@ -91,6 +92,8 @@ MACRO_STEP_POS_COLS = [
     "US PPI All Comm (PPIACO, Index)",
     "US M2 Money Stock (M2SL, B USD)",
     "US Nonres CapEx (PNFI, B USD)",
+    "US Federal Debt (% GDP, GFDEGDQ188S)",
+    "US Unemployment Rate (UNRATE, pct)",
 ]
 
 MACRO_STEP_SIGNED_COLS = [
@@ -167,6 +170,9 @@ ASSET_SLUGS: dict[str, str] = {
     "US 10Y Real Rate (REAINTRATREARAT10Y, pct)": "us_reaintratrearat10y",
     "US M2 Money Stock (M2SL, B USD)": "us_m2sl",
     "US Nonres CapEx (PNFI, B USD)": "us_pnfi",
+    "US Federal Debt (% GDP, GFDEGDQ188S)": "us_debt_gdp",
+    "US Unemployment Rate (UNRATE, pct)": "us_unrate",
+    "US HY Credit Spread (BAMLH0A0HYM2, pct)": "us_hy_oas",
 }
 
 ASSET_CATEGORIES: dict[str, str] = {
@@ -233,6 +239,9 @@ ASSET_CATEGORIES: dict[str, str] = {
     "US 10Y Real Rate (REAINTRATREARAT10Y, pct)": "US Real Rate Model (Monthly Step)",
     "US M2 Money Stock (M2SL, B USD)": "US Macro Liquidity (Monthly Step)",
     "US Nonres CapEx (PNFI, B USD)": "US Macro CapEx (Quarterly Step)",
+    "US Federal Debt (% GDP, GFDEGDQ188S)": "US Macro Fiscal Debt (Quarterly Step)",
+    "US Unemployment Rate (UNRATE, pct)": "US Macro Labor Slack (Monthly Step)",
+    "US HY Credit Spread (BAMLH0A0HYM2, pct)": "US Credit Spread (Daily OAS)",
 }
 
 # Verified 2008 August DD/MM vs MM/DD date-swap corrupted dates in EUR/USD and USD/JPY

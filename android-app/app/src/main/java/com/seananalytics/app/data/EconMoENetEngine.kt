@@ -3,24 +3,26 @@ package com.seananalytics.app.data
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * Pure-Kotlin 1:1 port of EconMoE-Net v2 (Zero-Training 4-Layer Residual 7-Regime
- * Economic Mixture-of-Experts Neural Network) from Agent 7 (macro_regime_network.py).
+ * Pure-Kotlin 1:1 port of EconMoE-Net v3 (Zero-Training Orthogonal FiLM State-Conditioned
+ * 7-Regime Economic Mixture-of-Experts Neural Network) from Agent 7 (macro_regime_network.py).
  *
- * Runs strictly on-device in <0.1ms with ZERO historically trained parameters so the user
- * can interactively edit expected 1-year macro inputs and inspect regime probabilities,
- * channel activations, and 24 major global asset return forecasts in real time.
+ * Runs strictly on-device in <0.1ms with ZERO historically trained parameters:
+ *   - 9 expected 1Y macro flow inputs -> 6 structural channels -> 7 softmax regimes
+ *   - Modulated by 4 orthogonal economic environment-state mechanisms (Exact Bond Duration
+ *     Convexity, Fiscal Dominance / FTPL, Credit/Vol Valuation Discount, Convex Phillips Slack)
+ *   - Plus Stage-1 Zero-Training Taylor-Curve Auto Macro Forecaster from today's environment state.
  */
 object EconMoENetEngine {
 
     private const val SATURATION_LIMIT = 2.5
     private const val TEMPERATURE = 0.70
 
-    // Textbook steady-state priors & 1-year cycle scales (NOT empirical sample stats)
     private val MU_0 = doubleArrayOf(5.5, 2.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     private val SIGMA_0 = doubleArrayOf(4.0, 2.0, 2.0, 0.75, 1.5, 0.75, 0.60, 1.0, 1.0)
 
@@ -74,7 +76,6 @@ object EconMoENetEngine {
 
     private val REGIME_VOL_MULT = doubleArrayOf(0.85, 0.95, 1.00, 1.25, 1.30, 1.45, 1.20)
 
-    // Layer 1: W_chan (6 channels x 9 macro inputs)
     private val W_CHAN = arrayOf(
         doubleArrayOf( 0.05,  0.65,  0.00, -0.20,  0.00,  0.00,  0.45,  0.00,  0.00),
         doubleArrayOf( 0.70, -0.30,  0.15,  0.00, -0.05, -0.30,  0.00, -0.10,  0.00),
@@ -84,7 +85,6 @@ object EconMoENetEngine {
         doubleArrayOf(-0.20,  0.10, -0.05,  0.00,  0.05,  0.45,  0.00,  0.55,  0.35)
     )
 
-    // Layer 2: Raw Regime Attention Prototypes (unit-normalized on init)
     private val RAW_W_GATE_H = arrayOf(
         doubleArrayOf( 0.60,  0.25, -0.70, -0.55, -0.10, -0.10),
         doubleArrayOf( 0.85, -0.30, -0.40,  0.45, -0.15,  0.60),
@@ -142,7 +142,10 @@ object EconMoENetEngine {
         val baseVol1y: Double,
         val wDirect: DoubleArray,
         val regimeAlpha: DoubleArray,
-        val channelBeta: DoubleArray
+        val channelBeta: DoubleArray,
+        val valRiskW: Double = 0.0,
+        val realCompW: Double = 0.0,
+        val laborSlackW: Double = 0.0
     )
 
     private val ASSETS = listOf(
@@ -150,55 +153,64 @@ object EconMoENetEngine {
             "S&P 500", "S&P 500", "US Equity", "%", 7.0, 16.0,
             doubleArrayOf(2.0, 5.0, 0.0, -1.0, -2.0, -2.5, 2.5, 0.0, 0.0),
             doubleArrayOf(4.5, 5.5, 3.5, -5.5, -8.0, -13.0, 5.5),
-            doubleArrayOf(3.5, 1.5, -1.0, -2.0, 0.0, 0.0)
+            doubleArrayOf(3.5, 1.5, -1.0, -2.0, 0.0, 0.0),
+            valRiskW = 4.5, realCompW = -1.5, laborSlackW = 2.0
         ),
         AssetWeightSpec(
             "Nasdaq Composite", "Nasdaq", "US Equity", "%", 9.0, 21.0,
             doubleArrayOf(3.2, 5.5, 0.0, -1.0, -2.5, -4.5, 3.0, 0.0, 0.0),
             doubleArrayOf(6.5, 5.5, 4.0, -8.0, -10.5, -13.5, 8.0),
-            doubleArrayOf(4.0, 2.5, -1.5, -3.5, 0.0, 0.0)
+            doubleArrayOf(4.0, 2.5, -1.5, -3.5, 0.0, 0.0),
+            valRiskW = 6.0, realCompW = -2.2, laborSlackW = 2.5
         ),
         AssetWeightSpec(
             "Dow Jones", "Dow Jones", "US Equity", "%", 6.0, 15.0,
             doubleArrayOf(1.6, 4.8, 0.0, -1.0, -1.5, -1.5, 2.5, 0.0, 0.0),
             doubleArrayOf(3.5, 5.0, 4.0, -4.0, -6.5, -12.0, 4.5),
-            doubleArrayOf(3.2, 1.2, -0.5, -1.5, 0.0, 0.0)
+            doubleArrayOf(3.2, 1.2, -0.5, -1.5, 0.0, 0.0),
+            valRiskW = 3.8, realCompW = -1.0, laborSlackW = 1.8
         ),
         AssetWeightSpec(
             "DAX", "DAX (Germany)", "Intl Equity", "%", 6.5, 19.0,
             doubleArrayOf(2.0, 5.0, 0.0, -1.2, -1.8, -2.2, 3.0, -1.0, 0.0),
             doubleArrayOf(4.5, 5.0, 5.0, -5.5, -8.5, -14.5, 5.5),
-            doubleArrayOf(3.8, 1.5, -0.8, -2.0, 0.0, -0.8)
+            doubleArrayOf(3.8, 1.5, -0.8, -2.0, 0.0, -0.8),
+            valRiskW = 5.0, realCompW = -1.2, laborSlackW = 2.0
         ),
         AssetWeightSpec(
             "FTSE 100", "FTSE 100 (UK)", "Intl Equity", "%", 3.5, 15.0,
             doubleArrayOf(1.5, 4.0, 0.0, -0.8, 0.4, -1.5, 2.0, -0.5, 0.0),
             doubleArrayOf(3.0, 4.0, 4.5, -3.0, -3.5, -11.5, 4.0),
-            doubleArrayOf(2.8, 1.2, 0.4, -1.2, 0.0, -0.4)
+            doubleArrayOf(2.8, 1.2, 0.4, -1.2, 0.0, -0.4),
+            valRiskW = 3.5, realCompW = -0.8, laborSlackW = 1.5
         ),
         AssetWeightSpec(
             "Nikkei 225", "Nikkei 225 (Japan)", "Intl Equity", "%", 5.0, 20.0,
             doubleArrayOf(1.8, 4.8, 0.0, -1.0, -0.5, -0.5, 2.8, 0.0, 2.5),
             doubleArrayOf(4.5, 7.0, 5.0, -2.5, -6.5, -14.5, 4.5),
-            doubleArrayOf(3.5, 1.5, -0.3, -0.5, 0.0, 2.0)
+            doubleArrayOf(3.5, 1.5, -0.3, -0.5, 0.0, 2.0),
+            valRiskW = 4.5, realCompW = -0.5, laborSlackW = 1.8
         ),
         AssetWeightSpec(
             "Hang Seng", "Hang Seng (HK)", "Intl Equity", "%", 3.0, 22.0,
             doubleArrayOf(3.0, 4.0, 0.0, -1.0, -1.0, -4.5, 2.0, -1.5, 0.0),
             doubleArrayOf(4.5, 2.0, 6.0, -7.5, -8.5, -14.5, 7.0),
-            doubleArrayOf(2.8, 2.5, -0.5, -3.5, 0.0, -1.8)
+            doubleArrayOf(2.8, 2.5, -0.5, -3.5, 0.0, -1.8),
+            valRiskW = 5.5, realCompW = -2.0, laborSlackW = 2.0
         ),
         AssetWeightSpec(
             "CSI 300", "CSI 300 (China)", "Intl Equity", "%", 4.0, 25.0,
             doubleArrayOf(2.8, 3.5, 0.0, -1.0, -0.5, -3.0, 1.8, -1.0, 0.0),
             doubleArrayOf(3.5, 2.5, 5.5, -5.5, -6.5, -11.5, 6.5),
-            doubleArrayOf(2.2, 2.2, -0.4, -2.5, 0.0, -1.2)
+            doubleArrayOf(2.2, 2.2, -0.4, -2.5, 0.0, -1.2),
+            valRiskW = 4.5, realCompW = -1.2, laborSlackW = 1.5
         ),
         AssetWeightSpec(
             "STI", "STI (Singapore)", "Intl Equity", "%", 3.0, 16.0,
             doubleArrayOf(1.8, 4.5, 0.0, -1.2, -0.5, -1.8, 2.2, -0.8, 0.0),
             doubleArrayOf(3.5, 4.0, 4.8, -4.0, -6.0, -12.5, 5.0),
-            doubleArrayOf(2.8, 1.5, -0.3, -1.5, 0.0, -0.6)
+            doubleArrayOf(2.8, 1.5, -0.3, -1.5, 0.0, -0.6),
+            valRiskW = 4.0, realCompW = -1.0, laborSlackW = 1.5
         ),
         AssetWeightSpec(
             "US 20+Y Treasury (TLT)", "US 20+Y Treasury (TLT)", "Fixed Income", "%", 0.0, 14.0,
@@ -216,7 +228,8 @@ object EconMoENetEngine {
             "US High Yield (HYG)", "US High Yield (HYG)", "Fixed Income", "%", -0.5, 10.0,
             doubleArrayOf(1.2, 3.0, 0.0, -0.6, -0.8, -2.2, 1.5, 0.0, 0.0),
             doubleArrayOf(2.5, 2.0, 2.2, -3.5, -4.8, -8.5, 4.0),
-            doubleArrayOf(2.2, 1.2, -0.4, -1.8, 0.0, 0.0)
+            doubleArrayOf(2.2, 1.2, -0.4, -1.8, 0.0, 0.0),
+            valRiskW = 4.2, realCompW = -0.8, laborSlackW = 1.2
         ),
         AssetWeightSpec(
             "Gold (USD/oz)", "Gold", "Commodity", "%", 4.0, 15.0,
@@ -234,13 +247,15 @@ object EconMoENetEngine {
             "WTI Crude (USD/bbl)", "WTI Crude Oil", "Commodity", "%", 1.5, 32.0,
             doubleArrayOf(2.5, 6.5, 1.0, -1.5, 7.5, -1.5, 3.8, -0.5, 0.0),
             doubleArrayOf(1.5, 5.5, 11.0, 1.5, 10.0, -18.0, 5.0),
-            doubleArrayOf(4.8, 2.0, 5.5, -1.2, 1.0, -0.5)
+            doubleArrayOf(4.8, 2.0, 5.5, -1.2, 1.0, -0.5),
+            valRiskW = 5.5, realCompW = -0.5, laborSlackW = 1.0
         ),
         AssetWeightSpec(
             "Copper (USD/lb)", "Copper", "Commodity", "%", 2.5, 24.0,
             doubleArrayOf(3.0, 6.0, 1.0, -1.5, 3.8, -3.0, 4.5, -1.0, 0.0),
             doubleArrayOf(3.5, 4.5, 9.5, -3.5, 1.5, -15.5, 7.0),
-            doubleArrayOf(5.0, 2.5, 2.5, -2.5, 1.0, -1.2)
+            doubleArrayOf(5.0, 2.5, 2.5, -2.5, 1.0, -1.2),
+            valRiskW = 5.0, realCompW = -1.0, laborSlackW = 1.5
         ),
         AssetWeightSpec(
             "Corn (USc/bu)", "Corn (Agri)", "Commodity", "%", 1.5, 25.0,
@@ -305,8 +320,87 @@ object EconMoENetEngine {
         "Neutral" to MacroRegimeInputs(5.5, 2.2, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00)
     )
 
-    fun infer(inputs: MacroRegimeInputs): MacroRegimeInferenceResult {
+    private fun modDuration(yieldPct: Double, maturityYrs: Double): Double {
+        val y = (yieldPct / 100.0).coerceIn(0.005, 0.15)
+        return (1.0 - (1.0 + y).pow(-maturityYrs)) / y
+    }
+
+    /**
+     * Stage-1 Zero-Training Strictly Causal Macro Forecaster (Taylor Rule + Yield Curve).
+     */
+    fun forecastTaylorCurveMacro(
+        env: EnvStateInputs,
+        trailing: MacroRegimeInputs
+    ): MacroRegimeInputs {
+        val fedFunds = env.y10yLevel - env.curve10yFf
+        val taylorFf = 1.0 + env.cpiLevel + 0.5 * (env.cpiLevel - 2.0) - 0.5 * (env.unrate - 4.5)
+        val policyGap = (taylorFf - fedFunds).coerceIn(-4.0, 5.0)
+
+        val gYHat = (2.2 + 0.65 * (env.curve10y2y - 0.6) - 0.35 * (env.rRealLevel - 1.25) + 0.15 * (trailing.gY - 2.2))
+            .coerceIn(-2.5, 4.5)
+        val gMHat = (5.5 + 0.25 * (trailing.gM - 5.5) - 0.85 * policyGap).coerceIn(-3.0, 14.0)
+        val dFiscalHat = -0.25 * (env.fiscalDefLevel - 4.0) + 0.80 * max(0.0, -env.curve10y2y)
+        val dTradeHat = -0.15 * (gYHat - 2.2)
+
+        val excessMTrail = trailing.gM - trailing.gY
+        val dPiHat = (-0.40 * (env.cpiLevel - 2.2) + 0.08 * (excessMTrail - 3.0)).coerceIn(-3.5, 3.0)
+        val dRRealHat = (0.22 * policyGap - 0.25 * (env.rRealLevel - 1.25)).coerceIn(-1.5, 2.0)
+        val dCapexHat = 0.20 * (gYHat - 2.2) + 0.10 * trailing.dCapexGdp
+        val dUsEcbHat = 0.25 * policyGap - 0.20 * (env.usEcbCarry - 0.5)
+        val dUsBojHat = 0.28 * policyGap - 0.15 * (env.usBojCarry - 1.5)
+
+        return MacroRegimeInputs(
+            gM = round3(gMHat),
+            gY = round3(gYHat),
+            dFiscalGdp = round3(dFiscalHat),
+            dTradeGdp = round3(dTradeHat),
+            dPiCpi = round3(dPiHat),
+            dRReal = round3(dRRealHat),
+            dCapexGdp = round3(dCapexHat),
+            dUsEcbRate = round3(dUsEcbHat),
+            dUsBojRate = round3(dUsBojHat)
+        )
+    }
+
+    fun infer(
+        inputs: MacroRegimeInputs,
+        envState: EnvStateInputs = EnvStateInputs.NEUTRAL,
+        useEnvState: Boolean = true
+    ): MacroRegimeInferenceResult {
         val xRaw = inputs.toDoubleArray()
+        val effEnv = if (useEnvState) envState else EnvStateInputs.NEUTRAL
+
+        // Orthogonal FiLM Environment-State Telemetry
+        val durTltGain = if (useEnvState) {
+            (modDuration(effEnv.y10yLevel, 22.0) / modDuration(3.25, 22.0)).coerceIn(0.72, 1.30)
+        } else {
+            1.0
+        }
+        val durAggGain = if (useEnvState) {
+            (modDuration(effEnv.y10yLevel, 7.0) / modDuration(3.25, 7.0)).coerceIn(0.80, 1.22)
+        } else {
+            1.0
+        }
+
+        val fiscalDom = if (useEnvState) {
+            val defExc = tanh(max(0.0, effEnv.fiscalDefLevel - 4.5) / 4.0)
+            val debtExc = tanh(max(0.0, effEnv.debtToGdp - 95.0) / 30.0)
+            (0.70 * defExc + 0.50 * debtExc).coerceIn(0.0, 1.2)
+        } else {
+            0.0
+        }
+
+        val riskDiscount = if (useEnvState) {
+            val volStress = tanh((effEnv.vol21dSpx - 16.0) / 12.0)
+            val creditCheap = tanh(-effEnv.z252HygTlt / 1.8)
+            val oasCheap = tanh((effEnv.hyOas - 4.2) / 2.2)
+            (0.45 * creditCheap + 0.35 * volStress + 0.35 * oasCheap).coerceIn(-1.0, 1.3)
+        } else {
+            0.0
+        }
+
+        val laborSlack = if (useEnvState) tanh((effEnv.unrate - 4.50) / 2.0) else 0.0
+        val rRealGap = if (useEnvState) tanh((effEnv.rRealLevel - 1.25) / 1.50) else 0.0
 
         // Layer 0: Textbook standardization + smooth economic saturation
         val xTilde = DoubleArray(9) { i ->
@@ -347,22 +441,51 @@ object EconMoENetEngine {
         var volMult = 0.0
         for (k in 0 until 7) volMult += probs[k] * REGIME_VOL_MULT[k]
 
-        // Layer 3: Amplitude-Budgeted Mixture-of-Experts + Direct Structural Skip
-        val assetForecasts = ASSETS.map { a ->
-            var compDirect = 0.0
-            for (i in 0 until 9) compDirect += a.wDirect[i] * xTilde[i]
+        val rateCols = intArrayOf(4, 5, 7, 8)
+        val nonRateCols = intArrayOf(0, 1, 2, 3, 6)
 
-            var compMoe = 0.0
+        // Layer 3: Orthogonal FiLM-Modulated Mixture-of-Experts + Direct Structural Skip + Dynamic Carry
+        val assetForecasts = ASSETS.map { a ->
+            val gammaRate = when (a.name) {
+                "US 20+Y Treasury (TLT)" -> durTltGain
+                "US Agg Bond (AGG)" -> durAggGain
+                else -> 1.0
+            }
+            var gammaMacro = 1.0
+            when (a.name) {
+                "Gold (USD/oz)" -> gammaMacro *= (1.0 + 0.25 * fiscalDom)
+                "Silver (USD/oz)" -> gammaMacro *= (1.0 + 0.20 * fiscalDom)
+                "US 30Y Yield (pct)" -> gammaMacro *= (1.0 + 0.15 * fiscalDom)
+                "US 10Y Yield (pct)" -> gammaMacro *= (1.0 - 0.12 * laborSlack)
+                "US 2Y Yield (pct)" -> gammaMacro *= (1.0 - 0.15 * laborSlack)
+            }
+
+            var envCarry = a.valRiskW * riskDiscount + a.realCompW * rRealGap + a.laborSlackW * laborSlack
+            when (a.name) {
+                "Gold (USD/oz)" -> envCarry += 6.5 * fiscalDom
+                "Silver (USD/oz)" -> envCarry += 7.5 * fiscalDom
+                "US 20+Y Treasury (TLT)" -> envCarry -= 2.0 * fiscalDom
+                "US 30Y Yield (pct)" -> envCarry += 12.0 * fiscalDom
+            }
+
+            var directNonRate = 0.0
+            for (i in nonRateCols) directNonRate += a.wDirect[i] * xTilde[i]
+            var directRate = 0.0
+            for (i in rateCols) directRate += a.wDirect[i] * xTilde[i]
+            val compDirect = gammaMacro * (directNonRate + gammaRate * directRate)
+
+            var compMoeRaw = 0.0
             for (k in 0 until 7) {
                 var expertChan = 0.0
                 for (c in 0 until 6) {
                     expertChan += REGIME_CHANNEL_AMP[k][c] * a.channelBeta[c] * h[c]
                 }
-                compMoe += probs[k] * (a.regimeAlpha[k] + expertChan)
+                compMoeRaw += probs[k] * (a.regimeAlpha[k] + expertChan)
             }
+            val compMoe = gammaMacro * compMoeRaw
 
             val eq = a.eqDrift
-            val pred = eq + compDirect + compMoe
+            val pred = eq + envCarry + compDirect + compMoe
             val vol = volMult * a.baseVol1y
             val stance = if (a.unit == "bps") {
                 when {
@@ -388,6 +511,7 @@ object EconMoENetEngine {
                 bandLow1y = round2(pred - 0.674 * vol),
                 bandHigh1y = round2(pred + 0.674 * vol),
                 equilibrium = round2(eq),
+                envCarry = round2(envCarry),
                 directStructural = round2(compDirect),
                 regimeMoe = round2(compMoe),
                 impliedVol1y = round2(vol),
@@ -414,6 +538,14 @@ object EconMoENetEngine {
         val primaryKey = REGIME_KEYS[topIdx]
         return MacroRegimeInferenceResult(
             inputs = inputs,
+            envState = effEnv,
+            useEnvState = useEnvState,
+            filmTelemetry = FilmTelemetry(
+                durTltGain = round3(durTltGain),
+                fiscalDom = round3(fiscalDom),
+                riskDiscount = round3(riskDiscount),
+                laborSlack = round3(laborSlack)
+            ),
             primaryRegime = REGIME_LABELS[topIdx],
             primaryProbPct = round1(probs[topIdx] * 100.0),
             secondaryRegime = REGIME_LABELS[secIdx],

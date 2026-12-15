@@ -122,6 +122,9 @@ FRED_SERIES_MAP: dict[str, tuple[str, str, int]] = {
     "US 10Y Real Rate (REAINTRATREARAT10Y, pct)": ("REAINTRATREARAT10Y", "M", 4),
     "US M2 Money Stock (M2SL, B USD)": ("M2SL", "M", 1),
     "US Nonres CapEx (PNFI, B USD)": ("PNFI", "Q", 3),
+    "US Federal Debt (% GDP, GFDEGDQ188S)": ("GFDEGDQ188S", "Q", 2),
+    "US Unemployment Rate (UNRATE, pct)": ("UNRATE", "M", 2),
+    "US HY Credit Spread (BAMLH0A0HYM2, pct)": ("BAMLH0A0HYM2", "D", 2),
 }
 
 # Preferred insertion anchor (insert new column immediately after anchor if missing from Sheet1)
@@ -145,6 +148,9 @@ NEW_COL_ANCHORS: dict[str, str] = {
     "US 10Y Real Rate (REAINTRATREARAT10Y, pct)": "US 10Y TIPS Real Yield (DFII10, pct)",
     "US M2 Money Stock (M2SL, B USD)": "US 10Y Real Rate (REAINTRATREARAT10Y, pct)",
     "US Nonres CapEx (PNFI, B USD)": "US M2 Money Stock (M2SL, B USD)",
+    "US Federal Debt (% GDP, GFDEGDQ188S)": "US Nonres CapEx (PNFI, B USD)",
+    "US Unemployment Rate (UNRATE, pct)": "US Federal Debt (% GDP, GFDEGDQ188S)",
+    "US HY Credit Spread (BAMLH0A0HYM2, pct)": "US Unemployment Rate (UNRATE, pct)",
 }
 
 DECIMALS_MAP: dict[str, int] = {

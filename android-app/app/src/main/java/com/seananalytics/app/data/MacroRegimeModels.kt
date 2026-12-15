@@ -26,6 +26,37 @@ data class MacroRegimeInputs(
     )
 }
 
+/**
+ * Observable Environment States strictly known TODAY at start date t (zero future foresight).
+ * Used by EconMoE-Net v3's Orthogonal FiLM HyperNetwork & Stage-1 Taylor-Curve Auto Forecaster.
+ */
+data class EnvStateInputs(
+    val y10yLevel: Double = 3.50,
+    val rRealLevel: Double = 1.25,
+    val curve10y2y: Double = 0.75,
+    val curve10yFf: Double = 0.80,
+    val cpiLevel: Double = 2.25,
+    val fiscalDefLevel: Double = 3.50,
+    val usEcbCarry: Double = 0.50,
+    val usBojCarry: Double = 1.50,
+    val vol21dSpx: Double = 15.0,
+    val z252HygTlt: Double = 0.0,
+    val debtToGdp: Double = 85.0,
+    val unrate: Double = 4.50,
+    val hyOas: Double = 4.20
+) {
+    companion object {
+        val NEUTRAL = EnvStateInputs()
+    }
+}
+
+data class FilmTelemetry(
+    val durTltGain: Double = 1.0,
+    val fiscalDom: Double = 0.0,
+    val riskDiscount: Double = 0.0,
+    val laborSlack: Double = 0.0
+)
+
 data class RegimeProbabilityItem(
     val key: String,
     val displayName: String,
@@ -47,6 +78,7 @@ data class RegimeAssetForecast(
     val bandLow1y: Double,
     val bandHigh1y: Double,
     val equilibrium: Double,
+    val envCarry: Double,
     val directStructural: Double,
     val regimeMoe: Double,
     val impliedVol1y: Double,
@@ -55,6 +87,9 @@ data class RegimeAssetForecast(
 
 data class MacroRegimeInferenceResult(
     val inputs: MacroRegimeInputs,
+    val envState: EnvStateInputs,
+    val useEnvState: Boolean,
+    val filmTelemetry: FilmTelemetry,
     val primaryRegime: String,
     val primaryProbPct: Double,
     val secondaryRegime: String,
@@ -112,6 +147,9 @@ data class MacroRegimeDataset(
     val trainedParams: Int,
     val consensusLabel: String,
     val consensusInputs: MacroRegimeInputs,
+    val envStateLatest: EnvStateInputs,
+    val envStateNeutral: EnvStateInputs,
+    val taylorAutoInputs: MacroRegimeInputs,
     val liveInputs: MacroRegimeInputs,
     val dampenedInputs: MacroRegimeInputs,
     val benchmarks: List<BacktestBenchmarkRow>,

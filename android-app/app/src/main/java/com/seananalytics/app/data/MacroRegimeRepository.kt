@@ -22,7 +22,6 @@ class MacroRegimeRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             val cacheFile = File(context.filesDir, CACHE_FILENAME)
 
-            // 1. Live GitHub data branch
             runCatching {
                 val text = fetchUrl(REMOTE_MACRO_REGIME_URL)
                 val parsed = parseDataset(text, sourceLabel = "Live GitHub")
@@ -30,7 +29,6 @@ class MacroRegimeRepository(private val context: Context) {
                 parsed
             }.onSuccess { return@withContext Result.success(it) }
 
-            // 2. Offline cache
             if (!forceRefresh || cacheFile.exists()) {
                 runCatching {
                     if (cacheFile.exists()) {
@@ -41,7 +39,6 @@ class MacroRegimeRepository(private val context: Context) {
                 }.getOrNull()?.let { return@withContext Result.success(it) }
             }
 
-            // 3. Bundled fallback snapshot
             runCatching {
                 val text = context.assets.open(FALLBACK_ASSET).bufferedReader().use { it.readText() }
                 parseDataset(text, sourceLabel = "Bundled Snapshot")
@@ -79,6 +76,12 @@ class MacroRegimeRepository(private val context: Context) {
         val dampInputs = parseInputs(
             root.optJSONObject("dampened_inputs") ?: root.optJSONObject("dampened_forward_diagnosis")?.optJSONObject("inputs"),
             consensusInputs
+        )
+        val envNeutral = parseEnvState(root.optJSONObject("env_state_neutral"), EnvStateInputs.NEUTRAL)
+        val envLatest = parseEnvState(root.optJSONObject("env_state_latest"), envNeutral)
+        val taylorInputs = parseInputs(
+            root.optJSONObject("taylor_auto_inputs"),
+            EconMoENetEngine.forecastTaylorCurveMacro(envLatest, liveInputs)
         )
 
         val bArr = root.optJSONArray("benchmarks") ?: JSONArray()
@@ -148,10 +151,13 @@ class MacroRegimeRepository(private val context: Context) {
         return MacroRegimeDataset(
             generatedAt = root.optString("generated_at", ""),
             latestDate = root.optString("latest_date", ""),
-            totalTheoryParams = netInfo.optInt("total_theory_parameters", 1804),
+            totalTheoryParams = netInfo.optInt("total_theory_parameters", 1866),
             trainedParams = netInfo.optInt("historically_trained_parameters", 0),
             consensusLabel = root.optString("consensus_label", "Dec 2026 FOMC SEP / SPF Consensus (2027 1Y)"),
             consensusInputs = consensusInputs,
+            envStateLatest = envLatest,
+            envStateNeutral = envNeutral,
+            taylorAutoInputs = taylorInputs,
             liveInputs = liveInputs,
             dampenedInputs = dampInputs,
             benchmarks = benchmarks,
@@ -176,6 +182,25 @@ class MacroRegimeRepository(private val context: Context) {
             dCapexGdp = o.optDouble("d_CapEx_GDP", fallback.dCapexGdp),
             dUsEcbRate = o.optDouble("d_US_ECB_Rate", fallback.dUsEcbRate),
             dUsBojRate = o.optDouble("d_US_BOJ_Rate", fallback.dUsBojRate)
+        )
+    }
+
+    private fun parseEnvState(o: JSONObject?, fallback: EnvStateInputs): EnvStateInputs {
+        if (o == null) return fallback
+        return EnvStateInputs(
+            y10yLevel = o.optDouble("y10y_level", fallback.y10yLevel),
+            rRealLevel = o.optDouble("r_real_level", fallback.rRealLevel),
+            curve10y2y = o.optDouble("curve_10y_2y", fallback.curve10y2y),
+            curve10yFf = o.optDouble("curve_10y_ff", fallback.curve10yFf),
+            cpiLevel = o.optDouble("cpi_level", fallback.cpiLevel),
+            fiscalDefLevel = o.optDouble("fiscal_def_level", fallback.fiscalDefLevel),
+            usEcbCarry = o.optDouble("us_ecb_carry", fallback.usEcbCarry),
+            usBojCarry = o.optDouble("us_boj_carry", fallback.usBojCarry),
+            vol21dSpx = o.optDouble("vol21d_spx", fallback.vol21dSpx),
+            z252HygTlt = o.optDouble("z252_hyg_tlt", fallback.z252HygTlt),
+            debtToGdp = o.optDouble("debt_to_gdp", fallback.debtToGdp),
+            unrate = o.optDouble("unrate", fallback.unrate),
+            hyOas = o.optDouble("hy_oas", fallback.hyOas)
         )
     }
 

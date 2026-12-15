@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.seananalytics.app.data.ChartLineSeries
 import com.seananalytics.app.data.EconMoENetEngine
+import com.seananalytics.app.data.EnvStateInputs
 import com.seananalytics.app.data.MacroPcaSlicer
 import com.seananalytics.app.data.MacroPcaTimeRange
 import com.seananalytics.app.data.MacroRegimeDataset
@@ -24,13 +25,16 @@ data class MacroRegimeUiState(
     val dataset: MacroRegimeDataset? = null,
     val activePresetName: String = "Consensus (2027)",
     val inputs: MacroRegimeInputs = MacroRegimeInputs(),
-    val inference: MacroRegimeInferenceResult = EconMoENetEngine.infer(MacroRegimeInputs()),
+    val envState: EnvStateInputs = EnvStateInputs.NEUTRAL,
+    val useEnvState: Boolean = true,
+    val inference: MacroRegimeInferenceResult = EconMoENetEngine.infer(MacroRegimeInputs(), EnvStateInputs.NEUTRAL, true),
     val liveInference: MacroRegimeInferenceResult? = null,
-    val dampenedInference: MacroRegimeInferenceResult? = null,
+    val taylorInference: MacroRegimeInferenceResult? = null,
     val assetFilter: RegimeAssetFilter = RegimeAssetFilter.ALL,
     val timeRange: MacroPcaTimeRange = MacroPcaTimeRange.Y10,
     val excludedRegimes: Set<String> = setOf("Stagflation Shock", "QE Policy Rescue"),
     val showInputsExpanded: Boolean = true,
+    val showEnvExpanded: Boolean = false,
     val showChannelsExpanded: Boolean = false,
     val regimeDates: List<String> = emptyList(),
     val regimeLines: List<ChartLineSeries> = emptyList(),
@@ -54,24 +58,24 @@ class MacroRegimeViewModel(application: Application) : AndroidViewModel(applicat
             repository.loadLatestDataset(forceRefresh = forceRefresh)
                 .onSuccess { ds ->
                     _uiState.update { state ->
-                        val nextInputs = if (state.dataset == null || state.activePresetName == "Consensus (2027)") {
-                            ds.consensusInputs
-                        } else if (state.activePresetName == "Live Trailing") {
-                            ds.liveInputs
-                        } else if (state.activePresetName == "Dampened Live") {
-                            ds.dampenedInputs
-                        } else {
-                            state.inputs
+                        val nextEnv = ds.envStateLatest
+                        val nextInputs = when {
+                            state.dataset == null || state.activePresetName == "Consensus (2027)" -> ds.consensusInputs
+                            state.activePresetName == "Taylor-Curve Auto" -> ds.taylorAutoInputs
+                            state.activePresetName == "Live Trailing" -> ds.liveInputs
+                            state.activePresetName == "Dampened Live" -> ds.dampenedInputs
+                            else -> state.inputs
                         }
                         recomputeCharts(
                             state.copy(
                                 isLoading = false,
                                 errorMessage = null,
                                 dataset = ds,
+                                envState = nextEnv,
                                 inputs = nextInputs,
-                                inference = EconMoENetEngine.infer(nextInputs),
-                                liveInference = EconMoENetEngine.infer(ds.liveInputs),
-                                dampenedInference = EconMoENetEngine.infer(ds.dampenedInputs)
+                                inference = EconMoENetEngine.infer(nextInputs, nextEnv, state.useEnvState),
+                                liveInference = EconMoENetEngine.infer(ds.liveInputs, nextEnv, true),
+                                taylorInference = EconMoENetEngine.infer(ds.taylorAutoInputs, nextEnv, true)
                             )
                         )
                     }
@@ -92,6 +96,8 @@ class MacroRegimeViewModel(application: Application) : AndroidViewModel(applicat
             val ds = state.dataset
             val chosen = when (presetName) {
                 "Consensus (2027)" -> ds?.consensusInputs ?: EconMoENetEngine.PRESETS.getValue("Consensus (2027)")
+                "Taylor-Curve Auto" -> ds?.taylorAutoInputs
+                    ?: EconMoENetEngine.forecastTaylorCurveMacro(state.envState, ds?.liveInputs ?: state.inputs)
                 "Live Trailing" -> ds?.liveInputs ?: state.inputs
                 "Dampened Live" -> ds?.dampenedInputs ?: state.inputs
                 else -> EconMoENetEngine.PRESETS[presetName] ?: state.inputs
@@ -99,7 +105,7 @@ class MacroRegimeViewModel(application: Application) : AndroidViewModel(applicat
             state.copy(
                 activePresetName = presetName,
                 inputs = chosen,
-                inference = EconMoENetEngine.infer(chosen)
+                inference = EconMoENetEngine.infer(chosen, state.envState, state.useEnvState)
             )
         }
     }
@@ -110,7 +116,39 @@ class MacroRegimeViewModel(application: Application) : AndroidViewModel(applicat
             state.copy(
                 activePresetName = "Custom",
                 inputs = updated,
-                inference = EconMoENetEngine.infer(updated)
+                inference = EconMoENetEngine.infer(updated, state.envState, state.useEnvState)
+            )
+        }
+    }
+
+    fun updateEnvState(transform: (EnvStateInputs) -> EnvStateInputs) {
+        _uiState.update { state ->
+            val updatedEnv = transform(state.envState)
+            state.copy(
+                envState = updatedEnv,
+                useEnvState = true,
+                inference = EconMoENetEngine.infer(state.inputs, updatedEnv, true)
+            )
+        }
+    }
+
+    fun resetEnvToLive() {
+        _uiState.update { state ->
+            val liveEnv = state.dataset?.envStateLatest ?: EnvStateInputs.NEUTRAL
+            state.copy(
+                envState = liveEnv,
+                useEnvState = true,
+                inference = EconMoENetEngine.infer(state.inputs, liveEnv, true)
+            )
+        }
+    }
+
+    fun toggleUseEnvState() {
+        _uiState.update { state ->
+            val next = !state.useEnvState
+            state.copy(
+                useEnvState = next,
+                inference = EconMoENetEngine.infer(state.inputs, state.envState, next)
             )
         }
     }
@@ -136,6 +174,10 @@ class MacroRegimeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleInputsExpanded() {
         _uiState.update { it.copy(showInputsExpanded = !it.showInputsExpanded) }
+    }
+
+    fun toggleEnvExpanded() {
+        _uiState.update { it.copy(showEnvExpanded = !it.showEnvExpanded) }
     }
 
     fun toggleChannelsExpanded() {
