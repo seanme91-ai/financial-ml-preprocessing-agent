@@ -232,36 +232,96 @@ object EconMoENetEngine {
             valRiskW = 4.2, realCompW = -0.8, laborSlackW = 1.2
         ),
         AssetWeightSpec(
-            "Gold (USD/oz)", "Gold", "Commodity", "%", 4.0, 15.0,
+            "Gold (USD/oz)", "Gold", "Commodity (Metals)", "%", 4.0, 15.0,
             doubleArrayOf(2.8, -0.5, 1.5, 0.2, 2.8, -5.2, -0.4, -0.8, 0.0),
             doubleArrayOf(1.5, -4.0, 4.5, -3.0, 5.5, 3.5, 7.5),
             doubleArrayOf(-0.5, 2.2, 2.2, -3.5, 1.2, -1.0)
         ),
         AssetWeightSpec(
-            "Silver (USD/oz)", "Silver", "Commodity", "%", 4.0, 26.0,
+            "Silver (USD/oz)", "Silver", "Commodity (Metals)", "%", 4.0, 26.0,
             doubleArrayOf(3.8, 2.0, 1.5, -0.4, 3.5, -6.2, 1.8, -1.0, 0.0),
             doubleArrayOf(2.5, -2.0, 8.5, -5.5, 4.0, -3.5, 10.0),
             doubleArrayOf(2.0, 3.0, 2.5, -4.2, 1.2, -1.0)
         ),
         AssetWeightSpec(
-            "WTI Crude (USD/bbl)", "WTI Crude Oil", "Commodity", "%", 1.5, 32.0,
-            doubleArrayOf(2.5, 6.5, 1.0, -1.5, 7.5, -1.5, 3.8, -0.5, 0.0),
-            doubleArrayOf(1.5, 5.5, 11.0, 1.5, 10.0, -18.0, 5.0),
-            doubleArrayOf(4.8, 2.0, 5.5, -1.2, 1.0, -0.5),
-            valRiskW = 5.5, realCompW = -0.5, laborSlackW = 1.0
-        ),
-        AssetWeightSpec(
-            "Copper (USD/lb)", "Copper", "Commodity", "%", 2.5, 24.0,
+            "Copper (USD/lb)", "Copper", "Commodity (Metals)", "%", 2.5, 24.0,
             doubleArrayOf(3.0, 6.0, 1.0, -1.5, 3.8, -3.0, 4.5, -1.0, 0.0),
             doubleArrayOf(3.5, 4.5, 9.5, -3.5, 1.5, -15.5, 7.0),
             doubleArrayOf(5.0, 2.5, 2.5, -2.5, 1.0, -1.2),
             valRiskW = 5.0, realCompW = -1.0, laborSlackW = 1.5
         ),
         AssetWeightSpec(
-            "Corn (USc/bu)", "Corn (Agri)", "Commodity", "%", 1.5, 25.0,
+            "WTI Crude (USD/bbl)", "WTI Crude Oil", "Commodity (Energy)", "%", 1.5, 32.0,
+            doubleArrayOf(2.5, 6.5, 1.0, -1.5, 7.5, -1.5, 3.8, -0.5, 0.0),
+            doubleArrayOf(1.5, 5.5, 11.0, 1.5, 10.0, -18.0, 5.0),
+            doubleArrayOf(4.8, 2.0, 5.5, -1.2, 1.0, -0.5),
+            valRiskW = 5.5, realCompW = -0.5, laborSlackW = 1.0
+        ),
+        AssetWeightSpec(
+            "Brent Crude (USD/bbl)", "Brent Crude", "Commodity (Energy)", "%", 1.8, 31.0,
+            doubleArrayOf(2.5, 6.5, 1.0, -1.5, 7.5, -1.5, 3.8, -0.8, 0.0),
+            doubleArrayOf(1.5, 5.5, 11.5, 1.5, 10.5, -18.0, 5.5),
+            doubleArrayOf(4.8, 2.0, 5.6, -1.2, 1.0, -0.8)
+        ),
+        AssetWeightSpec(
+            "RBOB Gasoline (USD/gal)", "RBOB Gasoline", "Commodity (Energy)", "%", 1.8, 33.0,
+            doubleArrayOf(2.4, 6.8, 1.0, -1.2, 7.0, -1.5, 3.2, -0.5, 0.0),
+            doubleArrayOf(2.0, 6.0, 11.0, 1.0, 8.5, -17.5, 5.0),
+            doubleArrayOf(5.0, 2.0, 5.2, -1.2, 1.0, -0.5)
+        ),
+        AssetWeightSpec(
+            "Heating Oil (USD/gal)", "Heating Oil (ULSD)", "Commodity (Energy)", "%", 1.8, 32.0,
+            doubleArrayOf(2.4, 6.5, 1.0, -1.4, 7.2, -1.5, 4.0, -0.6, 0.0),
+            doubleArrayOf(1.5, 6.0, 11.5, 1.5, 9.5, -17.5, 5.0),
+            doubleArrayOf(5.0, 1.8, 5.4, -1.2, 1.0, -0.6)
+        ),
+        AssetWeightSpec(
+            "Natural Gas (USD/MMBtu)", "Natural Gas", "Commodity (Energy)", "%", 0.0, 45.0,
+            doubleArrayOf(1.0, 2.5, 0.5, -0.4, 4.5, -0.8, 1.8, -0.2, 0.0),
+            doubleArrayOf(0.0, 2.0, 6.5, 0.0, 7.5, -9.0, 2.5),
+            doubleArrayOf(1.8, 0.8, 3.2, -0.6, 0.5, -0.2)
+        ),
+        AssetWeightSpec(
+            "Corn (USc/bu)", "Corn (Agri)", "Commodity (Agri)", "%", 1.5, 25.0,
             doubleArrayOf(2.2, 2.0, 0.8, -0.4, 5.5, -1.8, 1.2, -0.5, 0.0),
             doubleArrayOf(0.5, 1.5, 7.5, -0.5, 7.5, -8.0, 4.5),
             doubleArrayOf(1.5, 1.8, 4.0, -1.2, 0.8, -0.5)
+        ),
+        AssetWeightSpec(
+            "Wheat (USc/bu)", "Wheat", "Commodity (Agri)", "%", 1.5, 28.0,
+            doubleArrayOf(2.0, 1.5, 0.8, -0.5, 5.8, -1.5, 0.8, -0.8, 0.0),
+            doubleArrayOf(0.0, 1.0, 7.5, -0.5, 8.0, -7.5, 4.5),
+            doubleArrayOf(1.2, 1.8, 4.2, -1.0, 0.8, -0.8)
+        ),
+        AssetWeightSpec(
+            "Soybeans (USc/bu)", "Soybeans", "Commodity (Agri)", "%", 1.8, 24.0,
+            doubleArrayOf(2.2, 3.2, 0.8, -0.8, 5.2, -1.8, 1.8, -0.9, 0.0),
+            doubleArrayOf(1.0, 2.5, 8.0, -1.0, 6.5, -9.5, 5.0),
+            doubleArrayOf(2.5, 1.8, 3.8, -1.2, 0.8, -0.9)
+        ),
+        AssetWeightSpec(
+            "Soybean Oil (USc/lb)", "Soybean Oil", "Commodity (Agri)", "%", 1.8, 28.0,
+            doubleArrayOf(2.4, 4.0, 0.8, -0.9, 6.2, -1.8, 2.4, -0.8, 0.0),
+            doubleArrayOf(1.0, 3.5, 9.5, -0.5, 8.0, -12.0, 5.5),
+            doubleArrayOf(3.2, 2.0, 4.6, -1.2, 0.8, -0.8)
+        ),
+        AssetWeightSpec(
+            "Soybean Meal (USD/st)", "Soybean Meal", "Commodity (Agri)", "%", 1.8, 27.0,
+            doubleArrayOf(2.0, 2.6, 0.7, -0.7, 4.5, -1.6, 1.4, -0.8, 0.0),
+            doubleArrayOf(1.0, 2.0, 7.0, -1.0, 5.5, -8.5, 4.5),
+            doubleArrayOf(2.0, 1.6, 3.2, -1.1, 0.7, -0.8)
+        ),
+        AssetWeightSpec(
+            "Coffee (USc/lb)", "Coffee", "Commodity (Softs)", "%", 1.5, 31.0,
+            doubleArrayOf(2.6, 2.8, 0.8, -0.8, 4.8, -2.0, 1.2, -1.0, 0.0),
+            doubleArrayOf(1.5, 2.0, 7.5, -2.0, 4.5, -8.5, 5.5),
+            doubleArrayOf(2.2, 2.2, 3.4, -1.5, 0.8, -1.0)
+        ),
+        AssetWeightSpec(
+            "Sugar (USc/lb)", "Sugar", "Commodity (Softs)", "%", 1.5, 30.0,
+            doubleArrayOf(2.4, 3.2, 0.8, -0.8, 5.8, -1.8, 1.6, -1.0, 0.0),
+            doubleArrayOf(1.0, 2.5, 8.5, -1.0, 6.5, -9.5, 5.5),
+            doubleArrayOf(2.6, 2.0, 4.2, -1.3, 0.8, -1.0)
         ),
         AssetWeightSpec(
             "DXY", "US Dollar Index (DXY)", "FX", "%", 0.0, 8.0,
@@ -402,6 +462,45 @@ object EconMoENetEngine {
         val laborSlack = if (useEnvState) tanh((effEnv.unrate - 4.50) / 2.0) else 0.0
         val rRealGap = if (useEnvState) tanh((effEnv.rRealLevel - 1.25) / 1.50) else 0.0
 
+        // v4 Block B: Expanded Macro Financial & Trade State signals
+        val moveStress = if (useEnvState) tanh((effEnv.moveLevel - 85.0) / 40.0) else 0.0
+        val vrpSig = if (useEnvState) tanh((effEnv.vrpSpx - 4.0) / 8.0) else 0.0
+        val vixPanic = if (useEnvState) max(0.0, tanh((effEnv.vixTermRatio - 1.00) / 0.12)) else 0.0
+        val vrpPanic = 0.5 * vrpSig + 0.5 * vixPanic
+        val eqPremV4 = 1.8 * vrpSig + 3.5 * vixPanic
+        val beiHi = if (useEnvState) max(0.0, tanh((effEnv.breakeven10y - 2.4) / 0.8)) else 0.0
+        val tradePulse = if (useEnvState) {
+            tanh(
+                0.45 * (effEnv.freightRelMom / 8.0) +
+                    0.35 * (effEnv.globalEmRelMom / 10.0) +
+                    0.20 * ((effEnv.usTradeYoy - 4.0) / 14.0)
+            )
+        } else {
+            0.0
+        }
+
+        // v4 Block C & D: Physical Commodity Storage, Curve & Spread signals
+        val curveWtiSig = if (useEnvState) tanh(effEnv.rollWti / 0.12) else 0.0
+        val invTightCrude = if (useEnvState) -tanh(effEnv.invDevCrude / 8.0) else 0.0
+        val expSigCrude = if (useEnvState) tanh(effEnv.eiaCrudeNetExpChg / 1.2) else 0.0
+        val zCrack = if (useEnvState) tanh(effEnv.z252Crack321 / 1.5) else 0.0
+        val zRbHo = if (useEnvState) tanh(effEnv.z252RbobHo / 1.5) else 0.0
+        val zBw = if (useEnvState) tanh(effEnv.z252BrentWti / 1.5) else 0.0
+        val zCrush = if (useEnvState) tanh(effEnv.z252SoyCrush / 1.5) else 0.0
+        val zOm = if (useEnvState) tanh(effEnv.z252OilMeal / 1.5) else 0.0
+        val zSc = if (useEnvState) tanh(effEnv.z252SoyCorn / 1.5) else 0.0
+        val bioSig = 0.5 * invTightCrude + 0.5 * curveWtiSig
+
+        val avgEnergyInvDev = (effEnv.invDevCrude + effEnv.invDevGasoline + effEnv.invDevDistillate + effEnv.invDevNatgas) / 4.0
+        val avgAgriStuDev = (
+            effEnv.stuDevCorn + effEnv.stuDevWheat + effEnv.stuDevSoybeans +
+                effEnv.stuDevSoyoil + effEnv.stuDevSoymeal + effEnv.stuDevCoffee + effEnv.stuDevSugar
+            ) / 7.0
+        val avgCommRoll = (
+            effEnv.rollWti + effEnv.rollBrent + effEnv.rollNatgas + effEnv.rollRbob +
+                effEnv.rollCorn + effEnv.rollWheat + effEnv.rollSoybeans + effEnv.rollSugar
+            ) / 8.0 * 100.0
+
         // Layer 0: Textbook standardization + smooth economic saturation
         val xTilde = DoubleArray(9) { i ->
             val z = (xRaw[i] - MU_0[i]) / SIGMA_0[i]
@@ -466,6 +565,89 @@ object EconMoENetEngine {
                 "Silver (USD/oz)" -> envCarry += 7.5 * fiscalDom
                 "US 20+Y Treasury (TLT)" -> envCarry -= 2.0 * fiscalDom
                 "US 30Y Yield (pct)" -> envCarry += 12.0 * fiscalDom
+            }
+
+            if (useEnvState) {
+                // Block B: Expanded Macro States
+                when (a.name) {
+                    "US 20+Y Treasury (TLT)" -> envCarry += 2.5 * moveStress - 1.5 * vixPanic - 2.0 * beiHi
+                    "US Agg Bond (AGG)" -> envCarry += 1.0 * moveStress
+                    "US 10Y Yield (pct)" -> envCarry += -18.0 * moveStress + 12.0 * beiHi
+                    "US 30Y Yield (pct)" -> envCarry += -14.0 * moveStress
+                    "Gold (USD/oz)" -> envCarry += 1.5 * max(0.0, moveStress) + 1.5 * beiHi
+                    "Silver (USD/oz)" -> envCarry += 1.5 * beiHi
+                    "S&P 500", "Dow Jones", "Nasdaq Composite", "FTSE 100" -> envCarry += eqPremV4
+                    "DAX", "Nikkei 225" -> envCarry += eqPremV4 + 1.8 * tradePulse
+                    "Hang Seng" -> envCarry += 0.75 * eqPremV4
+                    "CSI 300", "STI" -> envCarry += 0.75 * eqPremV4 + 1.8 * tradePulse
+                    "US High Yield (HYG)" -> envCarry += 2.0 * vixPanic
+                    "Copper (USD/lb)" -> envCarry += 2.2 * tradePulse
+                    "DXY" -> envCarry += -1.0 * tradePulse
+                }
+
+                // Blocks C, D1, D2: Futures Curve Expectations, Cobweb Storage + Stockout FiLM, Physical Spreads
+                when (a.name) {
+                    "WTI Crude (USD/bbl)" -> {
+                        val tight = invTightCrude
+                        gammaMacro *= (1.0 + 0.25 * tight).coerceIn(0.75, 1.32)
+                        envCarry += 1.5 * beiHi + 2.2 * tradePulse - 5.5 * curveWtiSig - 4.5 * tight + 2.0 * expSigCrude + 1.5 * zCrack + 2.2 * zBw
+                    }
+                    "Brent Crude (USD/bbl)" -> {
+                        val tight = invTightCrude
+                        gammaMacro *= (1.0 + 0.25 * tight).coerceIn(0.75, 1.32)
+                        envCarry += 1.5 * beiHi + 2.2 * tradePulse - 5.5 * tanh(effEnv.rollBrent / 0.12) - 3.8 * tight + 1.0 * expSigCrude - 1.5 * zBw
+                    }
+                    "RBOB Gasoline (USD/gal)" -> {
+                        val tight = -tanh(effEnv.invDevGasoline / 5.0)
+                        gammaMacro *= (1.0 + 0.25 * tight).coerceIn(0.75, 1.32)
+                        envCarry += -5.0 * tanh(effEnv.rollRbob / 0.12) - 4.5 * tight - 3.0 * zCrack - 2.8 * zRbHo
+                    }
+                    "Heating Oil (USD/gal)" -> {
+                        val tight = -tanh(effEnv.invDevDistillate / 9.0)
+                        gammaMacro *= (1.0 + 0.25 * tight).coerceIn(0.75, 1.32)
+                        envCarry += 2.2 * tradePulse - 5.0 * tanh(effEnv.rollUlsdProxy / 0.12) - 4.8 * tight - 3.0 * zCrack + 2.8 * zRbHo
+                    }
+                    "Natural Gas (USD/MMBtu)" -> {
+                        val tight = -tanh(effEnv.invDevNatgas / 12.0)
+                        gammaMacro *= (1.0 + 0.25 * tight).coerceIn(0.75, 1.32)
+                        envCarry += -7.0 * tanh(effEnv.rollNatgas / 0.12) - 8.0 * tight
+                    }
+                    "Corn (USc/bu)" -> {
+                        val tight = -tanh(effEnv.stuDevCorn / 3.5)
+                        gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
+                        envCarry += -5.0 * tanh(effEnv.rollCorn / 0.12) - 4.5 * tight + 3.5 * zSc + 1.5 * bioSig
+                    }
+                    "Wheat (USc/bu)" -> {
+                        val tight = -tanh(effEnv.stuDevWheat / 4.0)
+                        gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
+                        envCarry += -5.0 * tanh(effEnv.rollWheat / 0.12) - 4.5 * tight
+                    }
+                    "Soybeans (USc/bu)" -> {
+                        val tight = -tanh(effEnv.stuDevSoybeans / 4.0)
+                        gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
+                        envCarry += -5.0 * tanh(effEnv.rollSoybeans / 0.12) - 4.5 * tight + 2.5 * zCrush - 3.5 * zSc
+                    }
+                    "Soybean Oil (USc/lb)" -> {
+                        val tight = -tanh(effEnv.stuDevSoyoil / 2.0)
+                        gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
+                        envCarry += 1.5 * beiHi - 3.5 * tanh(effEnv.rollSoybeans / 0.12) - 4.2 * tight - 1.5 * zCrush - 3.2 * zOm - 1.8 * zSc + 2.0 * bioSig
+                    }
+                    "Soybean Meal (USD/st)" -> {
+                        val tight = -tanh(effEnv.stuDevSoymeal / 1.5)
+                        gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
+                        envCarry += -3.5 * tanh(effEnv.rollSoybeans / 0.12) - 4.2 * tight - 1.5 * zCrush + 3.2 * zOm - 1.8 * zSc
+                    }
+                    "Coffee (USc/lb)" -> {
+                        val tight = -tanh(effEnv.stuDevCoffee / 4.0)
+                        gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
+                        envCarry += -4.0 * tanh(effEnv.rollDba / 0.12) - 4.5 * tight
+                    }
+                    "Sugar (USc/lb)" -> {
+                        val tight = -tanh(effEnv.stuDevSugar / 4.0)
+                        gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
+                        envCarry += -5.0 * tanh(effEnv.rollSugar / 0.12) - 4.5 * tight + 1.8 * bioSig
+                    }
+                }
             }
 
             var directNonRate = 0.0
@@ -544,7 +726,13 @@ object EconMoENetEngine {
                 durTltGain = round3(durTltGain),
                 fiscalDom = round3(fiscalDom),
                 riskDiscount = round3(riskDiscount),
-                laborSlack = round3(laborSlack)
+                laborSlack = round3(laborSlack),
+                moveStress = round3(moveStress),
+                vrpPanic = round3(vrpPanic),
+                tradePulse = round3(tradePulse),
+                avgEnergyInvDev = round2(avgEnergyInvDev),
+                avgAgriStuDev = round2(avgAgriStuDev),
+                avgCommRoll = round2(avgCommRoll)
             ),
             primaryRegime = REGIME_LABELS[topIdx],
             primaryProbPct = round1(probs[topIdx] * 100.0),

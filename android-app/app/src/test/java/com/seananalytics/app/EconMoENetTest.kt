@@ -38,32 +38,32 @@ class EconMoENetTest {
         assertEquals(0.50, findAsset(consV2, "US 20+Y Treasury (TLT)"), 0.05)
         assertEquals(1.60, findAsset(consV2, "Gold"), 0.05)
 
-        // 2) Full v3 Orthogonal FiLM with Live 2026-11 Env State exact parity with Python EconMoENetV3
-        val consV3 = EconMoENetEngine.infer(EconMoENetEngine.PRESETS.getValue("Consensus (2027)"), liveEnv2026, useEnvState = true)
-        assertEquals(0.853, consV3.filmTelemetry.durTltGain, 0.005)
-        assertEquals(0.312, consV3.filmTelemetry.fiscalDom, 0.005)
-        assertEquals(0.249, consV3.filmTelemetry.riskDiscount, 0.005)
-        assertEquals(14.59, findAsset(consV3, "S&P 500"), 0.06)
-        assertEquals(-0.51, findAsset(consV3, "US 20+Y Treasury (TLT)"), 0.06)
-        assertEquals(3.44, findAsset(consV3, "Gold"), 0.06)
-        assertEquals(4.56, findAsset(consV3, "WTI Crude Oil"), 0.06)
-        assertEquals(3.50, findAsset(consV3, "US 30Y Yield (bps)"), 0.15)
+        // 2) Full v4 Orthogonal FiLM with Live 2026-11 Macro Env State (neutral commodity states) exact parity
+        val consV4 = EconMoENetEngine.infer(EconMoENetEngine.PRESETS.getValue("Consensus (2027)"), liveEnv2026, useEnvState = true)
+        assertEquals(0.853, consV4.filmTelemetry.durTltGain, 0.005)
+        assertEquals(0.312, consV4.filmTelemetry.fiscalDom, 0.005)
+        assertEquals(0.249, consV4.filmTelemetry.riskDiscount, 0.005)
+        assertEquals(14.59, findAsset(consV4, "S&P 500"), 0.06)
+        assertEquals(-0.51, findAsset(consV4, "US 20+Y Treasury (TLT)"), 0.06)
+        assertEquals(3.44, findAsset(consV4, "Gold"), 0.06)
+        assertEquals(4.56, findAsset(consV4, "WTI Crude Oil"), 0.06)
+        assertEquals(3.50, findAsset(consV4, "US 30Y Yield (bps)"), 0.15)
 
         // 3) Stagflation + Live Env State parity
-        val stagV3 = EconMoENetEngine.infer(EconMoENetEngine.PRESETS.getValue("Stagflation"), liveEnv2026, useEnvState = true)
-        assertEquals("Stagflation Shock", stagV3.primaryRegime)
-        assertEquals(-22.16, findAsset(stagV3, "S&P 500"), 0.06)
-        assertEquals(-17.03, findAsset(stagV3, "US 20+Y Treasury (TLT)"), 0.06)
-        assertEquals(6.24, findAsset(stagV3, "Gold"), 0.06)
-        assertEquals(138.17, findAsset(stagV3, "US 30Y Yield (bps)"), 0.25)
+        val stagV4 = EconMoENetEngine.infer(EconMoENetEngine.PRESETS.getValue("Stagflation"), liveEnv2026, useEnvState = true)
+        assertEquals("Stagflation Shock", stagV4.primaryRegime)
+        assertEquals(-22.16, findAsset(stagV4, "S&P 500"), 0.06)
+        assertEquals(-17.03, findAsset(stagV4, "US 20+Y Treasury (TLT)"), 0.06)
+        assertEquals(6.24, findAsset(stagV4, "Gold"), 0.06)
+        assertEquals(138.17, findAsset(stagV4, "US 30Y Yield (bps)"), 0.25)
 
-        // 4) Stage-1 Taylor-Curve Auto causal forecaster + v3 FiLM parity
+        // 4) Stage-1 Taylor-Curve Auto causal forecaster + v4 FiLM parity
         val taylorInp = MacroRegimeInputs(4.148, 1.468, -0.605, 0.11, -0.556, -0.024, -0.07, 0.228, 0.283)
-        val taylorV3 = EconMoENetEngine.infer(taylorInp, liveEnv2026, useEnvState = true)
-        assertEquals("Deflationary Recession", taylorV3.primaryRegime)
-        assertEquals(0.89, findAsset(taylorV3, "S&P 500"), 0.06)
-        assertEquals(1.91, findAsset(taylorV3, "US 20+Y Treasury (TLT)"), 0.06)
-        assertEquals(-20.49, findAsset(taylorV3, "US 30Y Yield (bps)"), 0.15)
+        val taylorV4 = EconMoENetEngine.infer(taylorInp, liveEnv2026, useEnvState = true)
+        assertEquals("Deflationary Recession", taylorV4.primaryRegime)
+        assertEquals(0.89, findAsset(taylorV4, "S&P 500"), 0.06)
+        assertEquals(1.91, findAsset(taylorV4, "US 20+Y Treasury (TLT)"), 0.06)
+        assertEquals(-20.49, findAsset(taylorV4, "US 30Y Yield (bps)"), 0.15)
     }
 
     @Test
@@ -72,7 +72,7 @@ class EconMoENetTest {
             val res = EconMoENetEngine.infer(inp, liveEnv2026, useEnvState = true)
             val probSum = res.regimeProbabilities.sumOf { it.probPct }
             assertTrue("Regime probabilities should sum to ~100%", abs(probSum - 100.0) <= 0.5)
-            assertEquals(24, res.assetForecasts.size)
+            assertEquals(34, res.assetForecasts.size)
             assertEquals(6, res.channels.size)
             assertEquals(7, res.regimeProbabilities.size)
         }
@@ -89,15 +89,31 @@ class EconMoENetTest {
         val goldNeutral = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), EnvStateInputs.NEUTRAL, false), "Gold")
         val goldFdom = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), highDebtEnv, true), "Gold")
         assertTrue("Fiscal dominance should lift expected Gold return", goldFdom > goldNeutral + 3.0)
+
+        // v4 Kaldor-Ezekiel 12M Cobweb Supply Response: NatGas glut (+25% storage) raises 1Y spot rebound vs deficit (-25%)
+        val ngGlut = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), EnvStateInputs.NEUTRAL.copy(invDevNatgas = 25.0), true), "Natural Gas")
+        val ngTight = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), EnvStateInputs.NEUTRAL.copy(invDevNatgas = -25.0), true), "Natural Gas")
+        assertTrue("NatGas glut should yield higher 1Y Cobweb spot rebound than shortage", ngGlut > ngTight + 8.0)
+
+        // v4 Soybeans/Corn Acreage Parity: High Soy/Corn Z (+2.5) boosts Corn and dampens Soybeans over 1Y
+        val highRatioEnv = EnvStateInputs.NEUTRAL.copy(z252SoyCorn = 2.5)
+        val soyHigh = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), highRatioEnv, true), "Soybeans")
+        val soyNeut = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), EnvStateInputs.NEUTRAL, true), "Soybeans")
+        val cornHigh = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), highRatioEnv, true), "Corn (Agri)")
+        val cornNeut = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), EnvStateInputs.NEUTRAL, true), "Corn (Agri)")
+        assertTrue("High Soy/Corn ratio should dampen Soybeans & lift Corn", soyHigh < soyNeut - 2.0 && cornHigh > cornNeut + 2.0)
     }
 
     @Test
-    fun filtersAll24MajorAssetsCleanlyByClass() {
+    fun filtersAll34MajorAssetsCleanlyByClass() {
         val res = EconMoENetEngine.infer(MacroRegimeInputs(), liveEnv2026, useEnvState = true)
-        assertEquals(24, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.ALL).size)
+        assertEquals(34, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.ALL).size)
         assertEquals(9, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.EQUITIES).size)
         assertEquals(6, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.BONDS_RATES).size)
-        assertEquals(5, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.COMMODITIES).size)
+        assertEquals(15, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.COMMODITIES).size)
+        assertEquals(5, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.ENERGY).size)
+        assertEquals(7, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.AGRI_SOFTS).size)
+        assertEquals(3, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.METALS).size)
         assertEquals(4, MacroRegimeFilterHelper.filterAssets(res.assetForecasts, RegimeAssetFilter.FX).size)
     }
 

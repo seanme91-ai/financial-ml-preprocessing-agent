@@ -125,8 +125,8 @@ fun MacroRegimeScreen(
                         color = TextPrimary
                     )
                     val subtitle = state.dataset?.let { ds ->
-                        "${ds.sourceLabel} • As of ${ds.latestDate} • EconMoE v3 (0 Trained)"
-                    } ?: "EconMoE-Net v3 • FiLM Zero-Training Neural Net"
+                        "${ds.sourceLabel} • As of ${ds.latestDate} • EconMoE v4 (34 Assets, 0 Trained)"
+                    } ?: "EconMoE-Net v4 • 34-Asset Macro + Commodity FiLM Net"
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
@@ -156,7 +156,7 @@ fun MacroRegimeScreen(
                     CircularProgressIndicator(color = ElectricBlue)
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Loading Agent 7 EconMoE-Net v3...",
+                        text = "Loading Agent 7 EconMoE-Net v4...",
                         color = TextSecondary,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -260,11 +260,11 @@ private fun LiveRegimeOverviewCard(
     taylorInf: MacroRegimeInferenceResult?
 ) {
     val fullRow = ds.benchmarks.firstOrNull {
-        it.suite.contains("Full Sample") && (it.model.contains("v3 (Orthogonal") || it.model.contains("v2 (Full"))
+        it.suite.contains("Full Sample") && (it.model.contains("v4 (Macro+Commodity") || it.model.contains("v3 (Orthogonal"))
     }
     val annualRow = ds.benchmarks.firstOrNull { it.suite.contains("Independent Annual") }
     val causalEnvRow = ds.benchmarks.firstOrNull {
-        it.suite.contains("Strictly Causal") && it.model.contains("Env-State FiLM ONLY")
+        it.suite.contains("Strictly Causal Forward") && (it.model.contains("v4 49-State FiLM ONLY") || it.model.contains("Env-State FiLM ONLY"))
     }
 
     Card(
@@ -281,13 +281,13 @@ private fun LiveRegimeOverviewCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "EconMoE-Net v3 (Agent 7)",
+                        text = "EconMoE-Net v4 (Agent 7)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
                     Text(
-                        text = "Orthogonal FiLM State-Conditioned 7-Regime Net • 9 Inputs + 13 Env States",
+                        text = "34-Asset Macro + Commodity FiLM Net • 9 Inputs + 49 States",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
@@ -336,7 +336,7 @@ private fun LiveRegimeOverviewCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CompactKpiTile(
-                        label = "Oracle v3 (217m)",
+                        label = "Oracle v4 (34)",
                         value = "${fmt1(fullRow.hitRatePct)}%",
                         sub = "L/S ${fmtSigned(fullRow.lsSpreadPct, 1)}%",
                         color = EmeraldUp,
@@ -551,14 +551,14 @@ private fun EnvironmentStateCard(
                     )
                     Column {
                         Text(
-                            text = "Environment State (s_t) • FiLM v3",
+                            text = "Environment State (s_t) • FiLM v4 (49 States)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary
                         )
                         Text(
                             text = if (useEnvState) {
-                                "ON: Duration Convexity, Fiscal Dominance, Credit/Vol & Labor Slack"
+                                "ON: Macro FiLM + MOVE/VIX + EIA/USDA Storage + Curve & Spreads"
                             } else {
                                 "OFF: Pure v2 neutral-environment mode"
                             },
@@ -612,6 +612,41 @@ private fun EnvironmentStateCard(
                 )
             }
 
+            // Second 4-tile v4 Macro Stress & Physical Commodity State strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactKpiTile(
+                    label = "MOVE / VIX",
+                    value = "${fmt0(envState.moveLevel)}/${fmt0(envState.vixLevel)}",
+                    sub = "VRP ${fmtSigned(envState.vrpSpx, 1)}",
+                    color = ElectricBlue,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactKpiTile(
+                    label = "Energy Inv",
+                    value = "${fmtSigned(telemetry.avgEnergyInvDev, 1)}%",
+                    sub = "NG ${fmtSigned(envState.invDevNatgas, 0)}%",
+                    color = if (telemetry.avgEnergyInvDev >= 0.0) EmeraldUp else CoralDown,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactKpiTile(
+                    label = "Agri STU",
+                    value = "${fmtSigned(telemetry.avgAgriStuDev, 1)}pp",
+                    sub = "Corn ${fmtSigned(envState.stuDevCorn, 1)}",
+                    color = AmberAccent,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactKpiTile(
+                    label = "Curve Roll",
+                    value = "${fmtSigned(telemetry.avgCommRoll, 1)}%",
+                    sub = "WTI ${fmtSigned(envState.rollWti * 100.0, 0)}%",
+                    color = TealAccent,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -638,6 +673,13 @@ private fun EnvironmentStateCard(
                 MacroInputControlRow("SPX 21d Realized Vol", "Stress / fear valuation state", envState.vol21dSpx, 8.0f, 65.0f, "%") { v -> onUpdateEnv { it.copy(vol21dSpx = v) } }
                 MacroInputControlRow("HYG/TLT 252d Z-Score", "− = credit cheap, + = stretched", envState.z252HygTlt, -3.0f, 3.0f, "σ") { v -> onUpdateEnv { it.copy(z252HygTlt = v) } }
                 MacroInputControlRow("US HY Credit Spread (OAS)", "FRED BAMLH0A0HYM2 • neutral 4.2%", envState.hyOas, 2.5f, 14.0f, "%") { v -> onUpdateEnv { it.copy(hyOas = v) } }
+                MacroInputControlRow("Treasury Bond Vol (^MOVE)", "Rates liquidity stress • neutral 85", envState.moveLevel, 45.0f, 180.0f, "pt") { v -> onUpdateEnv { it.copy(moveLevel = v) } }
+                MacroInputControlRow("CBOE Implied Vol (^VIX)", "Equity fear & VRP • neutral 19", envState.vixLevel, 10.0f, 65.0f, "%") { v -> onUpdateEnv { it.copy(vixLevel = v) } }
+                MacroInputControlRow("EIA Crude Stocks vs 5Y Avg", "Cobweb: + = glut rebound, − = tight", envState.invDevCrude, -25.0f, 25.0f, "%") { v -> onUpdateEnv { it.copy(invDevCrude = v) } }
+                MacroInputControlRow("EIA NatGas Storage vs 5Y Avg", "Cobweb: + = glut rebound, − = tight", envState.invDevNatgas, -35.0f, 35.0f, "%") { v -> onUpdateEnv { it.copy(invDevNatgas = v) } }
+                MacroInputControlRow("USDA Corn STU Dev vs 5Y", "Global grain Stocks-to-Use (% pts)", envState.stuDevCorn, -10.0f, 10.0f, "pp") { v -> onUpdateEnv { it.copy(stuDevCorn = v) } }
+                MacroInputControlRow("3-2-1 Crack Spread 252d Z", "Refinery margin mean-reversion", envState.z252Crack321, -3.0f, 3.0f, "σ") { v -> onUpdateEnv { it.copy(z252Crack321 = v) } }
+                MacroInputControlRow("Soybeans / Corn Ratio 252d Z", "US farmer acreage parity arbitrage", envState.z252SoyCorn, -3.0f, 3.0f, "σ") { v -> onUpdateEnv { it.copy(z252SoyCorn = v) } }
             }
         }
     }
@@ -779,7 +821,7 @@ private fun LiveInferenceOutputCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Network Output ($activePresetName • ${if (inference.useEnvState) "FiLM v3 ON" else "v2 Neutral"})",
+                        text = "Network Output ($activePresetName • ${if (inference.useEnvState) "FiLM v4 ON" else "v2 Neutral"})",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
@@ -1168,10 +1210,12 @@ private fun BacktestBenchmarkCard(
 ) {
     val displayRows = remember(benchmarks) {
         benchmarks.filter { b ->
-            (b.suite.contains("Full Sample") && (b.model.contains("v3 (Orthogonal") || b.model.contains("v2 (No Env"))) ||
+            (b.suite.contains("Full Sample") && (b.model.contains("v4 (Macro+Commodity") || b.model.contains("v3 (Macro FiLM") || b.model.contains("v3 (Orthogonal"))) ||
+                (b.suite.contains("15 Commodities Only") && b.model.contains("v4")) ||
                 b.suite.contains("Independent Annual") ||
-                (b.suite.contains("Matched OOS") && (b.model.contains("v3 (Orthogonal") || b.model.contains("Historical OLS"))) ||
-                (b.suite.contains("Strictly Causal") && (b.model.contains("Env-State FiLM ONLY") || b.model.contains("Taylor-Curve")))
+                (b.suite.contains("Matched OOS") && (b.model.contains("v4 (Macro+Commodity") || b.model.contains("v3 (Orthogonal") || b.model.contains("Historical OLS"))) ||
+                (b.suite.contains("Strictly Causal Forward") && (b.model.contains("v4 49-State FiLM ONLY") || b.model.contains("v4 + Taylor") || b.model.contains("Env-State FiLM ONLY"))) ||
+                (b.suite.contains("15 Commodities Strictly Causal") && b.model.contains("v4"))
         }
     }
 
@@ -1183,7 +1227,7 @@ private fun BacktestBenchmarkCard(
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "Blind Backtest: v3 vs. v2 vs. Historical OLS",
+                text = "Blind Backtest: v4 vs. v3 vs. Historical OLS (34 Assets)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
@@ -1211,13 +1255,15 @@ private fun BacktestBenchmarkCard(
                 val isOls = row.trainedParams > 0
                 val isCausal = row.suite.contains("Causal")
                 val shortLabel = when {
-                    row.suite.contains("Full Sample") && row.model.contains("v3") -> "EconMoE v3 FiLM (Full 217m)"
-                    row.suite.contains("Full Sample") && row.model.contains("v2") -> "EconMoE v2 Base (Full 217m)"
-                    row.suite.contains("Independent Annual") -> "EconMoE v3 (19 Indep Yrs)"
-                    row.suite.contains("Matched OOS") && !isOls -> "EconMoE v3 FiLM (OOS 145m)"
-                    isOls -> "Historical OLS (OOS, 240 Fit)"
-                    row.model.contains("Env-State FiLM ONLY") -> "Causal: v3 Env State ONLY"
-                    else -> "Causal: v3 + Taylor-Curve Auto"
+                    row.suite.contains("Full Sample") && row.model.contains("v4") -> "EconMoE v4 (34 Assets, Full)"
+                    row.suite.contains("Full Sample") && row.model.contains("v3") -> "EconMoE v3 (Macro Only, Full)"
+                    row.suite.contains("15 Commodities Only") -> "15 Commodities Oracle (v4)"
+                    row.suite.contains("Independent Annual") -> "EconMoE v4 (19 Indep Yrs)"
+                    row.suite.contains("Matched OOS") && !isOls -> "EconMoE v4 (OOS 34 Assets)"
+                    isOls -> "Historical OLS (OOS, 340 Fit)"
+                    row.suite.contains("15 Commodities Strictly Causal") -> "Causal: 15 Commodities (v4)"
+                    row.model.contains("49-State") || row.model.contains("Env-State FiLM ONLY") -> "Causal: v4 49-State ONLY"
+                    else -> "Causal: v4 + Taylor-Curve Auto"
                 }
                 val accent = when {
                     isOls -> CoralDown
@@ -1312,7 +1358,7 @@ private fun AnnualRegimeAuditCard(rows: List<AnnualAuditRow>) {
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "19-Year Independent Annual Audit (v3)",
+                text = "19-Year Independent Annual Audit (v4)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
