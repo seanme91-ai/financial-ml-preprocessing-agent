@@ -665,16 +665,16 @@ private fun EnvironmentStateCard(
             }
 
             if (expanded) {
-                MacroInputControlRow("Starting US 10Y Yield", "Governs exact bond duration D(y)", envState.y10yLevel, 0.5f, 8.0f, "%") { v -> onUpdateEnv { it.copy(y10yLevel = v) } }
-                MacroInputControlRow("Starting 10Y Real Yield", "DFII10 level • neutral 1.25%", envState.rRealLevel, -1.5f, 4.0f, "%") { v -> onUpdateEnv { it.copy(rRealLevel = v) } }
+                MacroInputControlRow("Starting US 10Y Yield", "Governs bond duration D(y) & BEI", envState.y10yLevel, 0.5f, 8.0f, "%") { v -> onUpdateEnv { it.copy(y10yLevel = v, breakeven10y = v - it.rRealLevel) } }
+                MacroInputControlRow("Starting 10Y Real Yield", "DFII10 level • neutral 1.25%", envState.rRealLevel, -1.5f, 4.0f, "%") { v -> onUpdateEnv { it.copy(rRealLevel = v, breakeven10y = it.y10yLevel - v) } }
                 MacroInputControlRow("Starting Fiscal Deficit (% GDP)", "Fiscal Dominance > 4.5% GDP", envState.fiscalDefLevel, -2.0f, 16.0f, "%") { v -> onUpdateEnv { it.copy(fiscalDefLevel = v) } }
                 MacroInputControlRow("Federal Debt (% GDP)", "FRED GFDEGDQ188S • >95% FTPL", envState.debtToGdp, 55.0f, 160.0f, "%") { v -> onUpdateEnv { it.copy(debtToGdp = v) } }
                 MacroInputControlRow("Unemployment Rate (UNRATE)", "Phillips Curve NAIRU 4.5%", envState.unrate, 3.0f, 12.0f, "%") { v -> onUpdateEnv { it.copy(unrate = v) } }
-                MacroInputControlRow("SPX 21d Realized Vol", "Stress / fear valuation state", envState.vol21dSpx, 8.0f, 65.0f, "%") { v -> onUpdateEnv { it.copy(vol21dSpx = v) } }
+                MacroInputControlRow("SPX 21d Realized Vol", "Stress & VRP = VIX − RV21", envState.vol21dSpx, 8.0f, 65.0f, "%") { v -> onUpdateEnv { it.copy(vol21dSpx = v, vrpSpx = it.vixLevel - v) } }
                 MacroInputControlRow("HYG/TLT 252d Z-Score", "− = credit cheap, + = stretched", envState.z252HygTlt, -3.0f, 3.0f, "σ") { v -> onUpdateEnv { it.copy(z252HygTlt = v) } }
                 MacroInputControlRow("US HY Credit Spread (OAS)", "FRED BAMLH0A0HYM2 • neutral 4.2%", envState.hyOas, 2.5f, 14.0f, "%") { v -> onUpdateEnv { it.copy(hyOas = v) } }
                 MacroInputControlRow("Treasury Bond Vol (^MOVE)", "Rates liquidity stress • neutral 85", envState.moveLevel, 45.0f, 180.0f, "pt") { v -> onUpdateEnv { it.copy(moveLevel = v) } }
-                MacroInputControlRow("CBOE Implied Vol (^VIX)", "Equity fear & VRP • neutral 19", envState.vixLevel, 10.0f, 65.0f, "%") { v -> onUpdateEnv { it.copy(vixLevel = v) } }
+                MacroInputControlRow("CBOE Implied Vol (^VIX)", "Auto-updates VRP = VIX − RV21", envState.vixLevel, 10.0f, 65.0f, "%") { v -> onUpdateEnv { it.copy(vixLevel = v, vrpSpx = v - it.vol21dSpx) } }
                 MacroInputControlRow("EIA Crude Stocks vs 5Y Avg", "Cobweb: + = glut rebound, − = tight", envState.invDevCrude, -25.0f, 25.0f, "%") { v -> onUpdateEnv { it.copy(invDevCrude = v) } }
                 MacroInputControlRow("EIA NatGas Storage vs 5Y Avg", "Cobweb: + = glut rebound, − = tight", envState.invDevNatgas, -35.0f, 35.0f, "%") { v -> onUpdateEnv { it.copy(invDevNatgas = v) } }
                 MacroInputControlRow("USDA Corn STU Dev vs 5Y", "Global grain Stocks-to-Use (% pts)", envState.stuDevCorn, -10.0f, 10.0f, "pp") { v -> onUpdateEnv { it.copy(stuDevCorn = v) } }

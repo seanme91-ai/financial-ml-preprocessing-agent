@@ -102,6 +102,22 @@ class EconMoENetTest {
         val cornHigh = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), highRatioEnv, true), "Corn (Agri)")
         val cornNeut = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), EnvStateInputs.NEUTRAL, true), "Corn (Agri)")
         assertTrue("High Soy/Corn ratio should dampen Soybeans & lift Corn", soyHigh < soyNeut - 2.0 && cornHigh > cornNeut + 2.0)
+
+        // v4.1 Biofuel spillover sign consistency: WTI glut (+20% crude stocks) lifts BOTH WTI and Soybean Oil over 1Y
+        val crudeGlut = EnvStateInputs.NEUTRAL.copy(invDevCrude = 20.0)
+        val wtiGlut = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), crudeGlut, true), "WTI Crude Oil")
+        val wtiNeut = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), EnvStateInputs.NEUTRAL, true), "WTI Crude Oil")
+        val oilGlut = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), crudeGlut, true), "Soybean Oil")
+        val oilNeut = findAsset(EconMoENetEngine.infer(MacroRegimeInputs(), EnvStateInputs.NEUTRAL, true), "Soybean Oil")
+        assertTrue("Biofuel spillover must move sign-consistently with WTI Cobweb forecast", wtiGlut > wtiNeut + 2.0 && oilGlut > oilNeut + 0.5)
+
+        // v4.1 Physical limited-liability bounds: extreme crash cannot fall below -75%
+        val extremeCrash = EconMoENetEngine.infer(
+            MacroRegimeInputs(-6.0, -4.0, -4.0, 2.5, -4.0, 2.5, -2.0, 3.0, 3.0),
+            EnvStateInputs.NEUTRAL.copy(invDevDistillate = -35.0, rollUlsdProxy = 0.35),
+            useEnvState = true
+        )
+        assertTrue("All tradable asset forecasts must stay within [-75%, +100%]", extremeCrash.assetForecasts.filter { it.unit == "%" }.all { it.expected1y in -75.0..100.0 })
     }
 
     @Test

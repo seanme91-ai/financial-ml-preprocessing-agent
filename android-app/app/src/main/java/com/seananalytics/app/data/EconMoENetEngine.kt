@@ -568,7 +568,7 @@ object EconMoENetEngine {
             }
 
             if (useEnvState) {
-                // Block B: Expanded Macro States
+                // Block B: Expanded Macro States (tradePulse preserved as telemetry only, omitted from 1Y carry)
                 when (a.name) {
                     "US 20+Y Treasury (TLT)" -> envCarry += 2.5 * moveStress - 1.5 * vixPanic - 2.0 * beiHi
                     "US Agg Bond (AGG)" -> envCarry += 1.0 * moveStress
@@ -576,26 +576,22 @@ object EconMoENetEngine {
                     "US 30Y Yield (pct)" -> envCarry += -14.0 * moveStress
                     "Gold (USD/oz)" -> envCarry += 1.5 * max(0.0, moveStress) + 1.5 * beiHi
                     "Silver (USD/oz)" -> envCarry += 1.5 * beiHi
-                    "S&P 500", "Dow Jones", "Nasdaq Composite", "FTSE 100" -> envCarry += eqPremV4
-                    "DAX", "Nikkei 225" -> envCarry += eqPremV4 + 1.8 * tradePulse
-                    "Hang Seng" -> envCarry += 0.75 * eqPremV4
-                    "CSI 300", "STI" -> envCarry += 0.75 * eqPremV4 + 1.8 * tradePulse
+                    "S&P 500", "Dow Jones", "Nasdaq Composite", "FTSE 100", "DAX", "Nikkei 225" -> envCarry += eqPremV4
+                    "Hang Seng", "CSI 300", "STI" -> envCarry += 0.75 * eqPremV4
                     "US High Yield (HYG)" -> envCarry += 2.0 * vixPanic
-                    "Copper (USD/lb)" -> envCarry += 2.2 * tradePulse
-                    "DXY" -> envCarry += -1.0 * tradePulse
                 }
 
-                // Blocks C, D1, D2: Futures Curve Expectations, Cobweb Storage + Stockout FiLM, Physical Spreads
+                // Blocks C, D1, D2: Futures Curve Expectations (252d), Cobweb Storage + Stockout FiLM, Physical Spreads
                 when (a.name) {
                     "WTI Crude (USD/bbl)" -> {
                         val tight = invTightCrude
                         gammaMacro *= (1.0 + 0.25 * tight).coerceIn(0.75, 1.32)
-                        envCarry += 1.5 * beiHi + 2.2 * tradePulse - 5.5 * curveWtiSig - 4.5 * tight + 2.0 * expSigCrude + 1.5 * zCrack + 2.2 * zBw
+                        envCarry += 1.5 * beiHi - 5.5 * curveWtiSig - 4.5 * tight + 2.0 * expSigCrude + 1.5 * zCrack + 2.2 * zBw
                     }
                     "Brent Crude (USD/bbl)" -> {
                         val tight = invTightCrude
                         gammaMacro *= (1.0 + 0.25 * tight).coerceIn(0.75, 1.32)
-                        envCarry += 1.5 * beiHi + 2.2 * tradePulse - 5.5 * tanh(effEnv.rollBrent / 0.12) - 3.8 * tight + 1.0 * expSigCrude - 1.5 * zBw
+                        envCarry += 1.5 * beiHi - 5.5 * tanh(effEnv.rollBrent / 0.12) - 3.8 * tight + 1.0 * expSigCrude - 1.5 * zBw
                     }
                     "RBOB Gasoline (USD/gal)" -> {
                         val tight = -tanh(effEnv.invDevGasoline / 5.0)
@@ -605,7 +601,7 @@ object EconMoENetEngine {
                     "Heating Oil (USD/gal)" -> {
                         val tight = -tanh(effEnv.invDevDistillate / 9.0)
                         gammaMacro *= (1.0 + 0.25 * tight).coerceIn(0.75, 1.32)
-                        envCarry += 2.2 * tradePulse - 5.0 * tanh(effEnv.rollUlsdProxy / 0.12) - 4.8 * tight - 3.0 * zCrack + 2.8 * zRbHo
+                        envCarry += -5.0 * tanh(effEnv.rollUlsdProxy / 0.12) - 4.8 * tight - 3.0 * zCrack + 2.8 * zRbHo
                     }
                     "Natural Gas (USD/MMBtu)" -> {
                         val tight = -tanh(effEnv.invDevNatgas / 12.0)
@@ -615,7 +611,7 @@ object EconMoENetEngine {
                     "Corn (USc/bu)" -> {
                         val tight = -tanh(effEnv.stuDevCorn / 3.5)
                         gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
-                        envCarry += -5.0 * tanh(effEnv.rollCorn / 0.12) - 4.5 * tight + 3.5 * zSc + 1.5 * bioSig
+                        envCarry += -5.0 * tanh(effEnv.rollCorn / 0.12) - 4.5 * tight + 3.5 * zSc - 1.5 * bioSig
                     }
                     "Wheat (USc/bu)" -> {
                         val tight = -tanh(effEnv.stuDevWheat / 4.0)
@@ -630,7 +626,7 @@ object EconMoENetEngine {
                     "Soybean Oil (USc/lb)" -> {
                         val tight = -tanh(effEnv.stuDevSoyoil / 2.0)
                         gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
-                        envCarry += 1.5 * beiHi - 3.5 * tanh(effEnv.rollSoybeans / 0.12) - 4.2 * tight - 1.5 * zCrush - 3.2 * zOm - 1.8 * zSc + 2.0 * bioSig
+                        envCarry += 1.5 * beiHi - 3.5 * tanh(effEnv.rollSoybeans / 0.12) - 4.2 * tight - 1.5 * zCrush - 3.2 * zOm - 1.8 * zSc - 2.0 * bioSig
                     }
                     "Soybean Meal (USD/st)" -> {
                         val tight = -tanh(effEnv.stuDevSoymeal / 1.5)
@@ -640,12 +636,12 @@ object EconMoENetEngine {
                     "Coffee (USc/lb)" -> {
                         val tight = -tanh(effEnv.stuDevCoffee / 4.0)
                         gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
-                        envCarry += -4.0 * tanh(effEnv.rollDba / 0.12) - 4.5 * tight
+                        envCarry += -4.5 * tight
                     }
                     "Sugar (USc/lb)" -> {
                         val tight = -tanh(effEnv.stuDevSugar / 4.0)
                         gammaMacro *= (1.0 + 0.22 * tight).coerceIn(0.78, 1.28)
-                        envCarry += -5.0 * tanh(effEnv.rollSugar / 0.12) - 4.5 * tight + 1.8 * bioSig
+                        envCarry += -5.0 * tanh(effEnv.rollSugar / 0.12) - 4.5 * tight - 1.8 * bioSig
                     }
                 }
             }
@@ -667,7 +663,12 @@ object EconMoENetEngine {
             val compMoe = gammaMacro * compMoeRaw
 
             val eq = a.eqDrift
-            val pred = eq + envCarry + compDirect + compMoe
+            val predRaw = eq + envCarry + compDirect + compMoe
+            val pred = if (a.unit == "bps") {
+                predRaw.coerceIn(-350.0, 350.0)
+            } else {
+                predRaw.coerceIn(-75.0, 100.0)
+            }
             val vol = volMult * a.baseVol1y
             val stance = if (a.unit == "bps") {
                 when {

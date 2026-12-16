@@ -1254,13 +1254,11 @@ class EconMoENetV4:
                 + 0.35 * (sc("global_em_rel_mom") / 10.0)
                 + 0.20 * ((sc("us_trade_yoy") - 4.0) / 14.0)
             )
-            for col in ("Copper (USD/lb)", "WTI Crude (USD/bbl)", "Brent Crude (USD/bbl)", "Heating Oil (USD/gal)"):
-                delta_alpha[:, self.asset_idx[col]] += 2.2 * trade_pulse
-            for col in ("DAX", "Nikkei 225", "CSI 300", "STI"):
-                delta_alpha[:, self.asset_idx[col]] += 1.8 * trade_pulse
-            delta_alpha[:, self.asset_idx["DXY"]] += -1.0 * trade_pulse
+            # Note: trade_pulse (3M freight/EM + trailing trade) is preserved as observable telemetry only;
+            # excluded from 1-year additive carry to avoid late-cycle 1Y mean-reversion drag on DXY/Copper/Intl Eq.
 
-            # --- BLOCK C: Futures Curve Expectations Hypothesis (E[dS] = -RollYield) ---
+            # --- BLOCK C: Futures Curve Expectations Hypothesis (E[dS] = -RollYield, 252d 1Y Horizon) ---
+            # Note: Coffee omits DBA proxy (DBA is livestock/cocoa/grains dominated, not Coffee).
             curve_wti_sig = np.zeros(n, dtype=np.float64)
             for cname, rcol, amp in [
                 ("WTI Crude (USD/bbl)", "roll_wti", 5.5),
@@ -1274,7 +1272,6 @@ class EconMoENetV4:
                 ("Soybean Oil (USc/lb)", "roll_soybeans", 3.5),
                 ("Soybean Meal (USD/st)", "roll_soybeans", 3.5),
                 ("Sugar (USc/lb)", "roll_sugar", 5.0),
-                ("Coffee (USc/lb)", "roll_dba", 4.0),
             ]:
                 sig = np.tanh(sc(rcol) / 0.12)
                 delta_alpha[:, self.asset_idx[cname]] += -amp * sig
@@ -1342,10 +1339,11 @@ class EconMoENetV4:
             delta_alpha[:, self.asset_idx["Soybean Meal (USD/st)"]] += -1.8 * z_sc
             delta_alpha[:, self.asset_idx["Corn (USc/bu)"]] += 3.5 * z_sc
 
+            # Biofuel Arbitrage Spillover (sign-consistent with WTI's own 12M Cobweb/Expectations spot reversion)
             bio_sig = 0.5 * inv_tight_crude + 0.5 * curve_wti_sig
-            delta_alpha[:, self.asset_idx["Soybean Oil (USc/lb)"]] += 2.0 * bio_sig
-            delta_alpha[:, self.asset_idx["Corn (USc/bu)"]] += 1.5 * bio_sig
-            delta_alpha[:, self.asset_idx["Sugar (USc/lb)"]] += 1.8 * bio_sig
+            delta_alpha[:, self.asset_idx["Soybean Oil (USc/lb)"]] += -2.0 * bio_sig
+            delta_alpha[:, self.asset_idx["Corn (USc/bu)"]] += -1.5 * bio_sig
+            delta_alpha[:, self.asset_idx["Sugar (USc/lb)"]] += -1.8 * bio_sig
 
         return {
             "gamma_rate_sens": gamma_rate_sens,
@@ -1406,6 +1404,13 @@ class EconMoENetV4:
         comp_eq = np.broadcast_to(self.base.alpha_eq[None, :], (n, len(self.assets))).copy()
         comp_env_carry = film["delta_alpha"]
         pred_returns = comp_eq + comp_env_carry + comp_direct_mod + comp_moe_mod
+
+        # Physical limited-liability & sanity guard (prices cannot fall below -100%; bps yields bounded)
+        for j, a in enumerate(self.assets):
+            if a.unit == "bps":
+                pred_returns[:, j] = np.clip(pred_returns[:, j], -350.0, 350.0)
+            else:
+                pred_returns[:, j] = np.clip(pred_returns[:, j], -75.0, 100.0)
 
         vol_mult = probs @ REGIME_VOL_MULT
         implied_vol = vol_mult[:, None] * self.base.base_vol[None, :]
@@ -1896,7 +1901,7 @@ def build_env_state_panel(
         for c in mac_m.columns:
             env[c] = mac_m[c].reindex(env.index)
 
-        # Block C: Commodity Futures Curve Pure Roll Yield (ETF_63d - Fut_63d - FedFunds)
+        # Block C: Commodity Futures Curve Pure Roll Yield (252d 1-Year Horizon: ETF_252d - Fut_252d - FedFunds)
         ff_daily = pd.to_numeric(pre_df["Fed Funds Rate (pct)"], errors="coerce").reindex(daily_idx).ffill().fillna(2.0) / 100.0
         roll_d = pd.DataFrame(index=daily_idx)
         for rname, etf_c, fut_c in [
@@ -1912,21 +1917,21 @@ def build_env_state_panel(
             if etf_c in yfx_d.columns and fut_c in pre_df.columns:
                 es = pd.to_numeric(yfx_d[etf_c], errors="coerce")
                 fs = pd.to_numeric(pre_df[fut_c], errors="coerce")
-                etf_r = np.log((es / es.shift(63)).where((es > 0) & (es.shift(63) > 0))) * (252.0 / 63.0)
-                fut_r = np.log((fs / fs.shift(63)).where((fs > 0) & (fs.shift(63) > 0))) * (252.0 / 63.0)
+                etf_r = np.log((es / es.shift(252)).where((es > 0) & (es.shift(252) > 0)))
+                fut_r = np.log((fs / fs.shift(252)).where((fs > 0) & (fs.shift(252) > 0)))
                 roll_d[rname] = (etf_r - fut_r - ff_daily).clip(-0.35, 0.35)
         if "roll_wti" in roll_d.columns or "roll_rbob" in roll_d.columns:
             roll_d["roll_ulsd_proxy"] = 0.6 * roll_d.get("roll_wti", 0.0).fillna(0.0) + 0.4 * roll_d.get("roll_rbob", 0.0).fillna(0.0)
         if "etf_dba" in yfx_d.columns:
             es = pd.to_numeric(yfx_d["etf_dba"], errors="coerce")
-            dba_r = np.log((es / es.shift(63)).where((es > 0) & (es.shift(63) > 0))) * (252.0 / 63.0)
+            dba_r = np.log((es / es.shift(252)).where((es > 0) & (es.shift(252) > 0)))
             agri_terms = []
             for fc in ("Corn (USc/bu)", "Soybeans (USc/bu)", "Wheat (USc/bu)", "Sugar (USc/lb)", "Coffee (USc/lb)"):
                 if fc in pre_df.columns:
                     fs = pd.to_numeric(pre_df[fc], errors="coerce")
-                    agri_terms.append(np.log((fs / fs.shift(63)).where((fs > 0) & (fs.shift(63) > 0))))
+                    agri_terms.append(np.log((fs / fs.shift(252)).where((fs > 0) & (fs.shift(252) > 0))))
             if agri_terms:
-                agri_fut_r = (sum(agri_terms) / len(agri_terms)) * (252.0 / 63.0)
+                agri_fut_r = sum(agri_terms) / len(agri_terms)
                 roll_d["roll_dba"] = (dba_r - agri_fut_r - ff_daily).clip(-0.35, 0.35)
         roll_m = roll_d.resample("ME").last()
         for c in roll_m.columns:
@@ -2809,13 +2814,13 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
                 {"tab": tab, "sr": 1, "er": 2 + n_roll, "sc": 32, "ec": 33, "axis": "LEFT_AXIS", "color": "#00ACC1", "line_width": 2},
             ],
         },
-        # Row 22: Chart 3 & Chart 4
+        # Row 22: Chart 3 & Chart 4 (expanded height=580px for 31-34 assets readability)
         {
             "target_tab": tab,
             "anchor_row": 22,
             "anchor_col": 0,
             "width": 660,
-            "height": 420,
+            "height": 580,
             "title": "3. Expected 1-Year Asset Returns (Consensus 2027 vs Taylor-Curve Auto vs Live, %)",
             "chart_type": "BAR",
             "x_title": "Expected 1-Year Price Return (%)",
@@ -2832,7 +2837,7 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "anchor_row": 22,
             "anchor_col": 10,
             "width": 660,
-            "height": 420,
+            "height": 580,
             "title": "4. Zero-Training Per-Asset Accuracy (Directional Hit Rate % & Correlation r, 34 Assets)",
             "chart_type": "COMBO",
             "x_title": "Major Global Asset",
@@ -2844,10 +2849,10 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
                 {"tab": tab, "sr": 1, "er": 2 + n_assets, "sc": 38, "ec": 39, "axis": "RIGHT_AXIS", "type": "LINE", "color": "#D93025", "line_width": 2},
             ],
         },
-        # Row 45: Chart 5 & Chart 6
+        # Row 53: Chart 5 & Chart 6
         {
             "target_tab": tab,
-            "anchor_row": 45,
+            "anchor_row": 53,
             "anchor_col": 0,
             "width": 660,
             "height": 350,
@@ -2864,7 +2869,7 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
         },
         {
             "target_tab": tab,
-            "anchor_row": 45,
+            "anchor_row": 53,
             "anchor_col": 10,
             "width": 660,
             "height": 350,
@@ -2879,10 +2884,10 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
                 {"tab": tab, "sr": 1, "er": 2 + n_roll, "sc": 43, "ec": 44, "axis": "RIGHT_AXIS", "type": "LINE", "color": "#1F4E78", "line_width": 2},
             ],
         },
-        # Row 64: Chart 7 & Chart 8
+        # Row 72: Chart 7 & Chart 8
         {
             "target_tab": tab,
-            "anchor_row": 64,
+            "anchor_row": 72,
             "anchor_col": 0,
             "width": 660,
             "height": 350,
@@ -2898,7 +2903,7 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
         },
         {
             "target_tab": tab,
-            "anchor_row": 64,
+            "anchor_row": 72,
             "anchor_col": 10,
             "width": 660,
             "height": 350,
