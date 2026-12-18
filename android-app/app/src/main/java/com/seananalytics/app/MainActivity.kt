@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -24,8 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.seananalytics.app.ui.CommodityPcaScreen
-import com.seananalytics.app.ui.CommodityPcaViewModel
 import com.seananalytics.app.ui.MacroPcaScreen
 import com.seananalytics.app.ui.MacroPcaViewModel
 import com.seananalytics.app.ui.MacroRegimeScreen
@@ -55,7 +52,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SeanAnalyticsRoot(
     marketsViewModel: MarketsViewModel = viewModel(),
-    commodityPcaViewModel: CommodityPcaViewModel = viewModel(),
     macroPcaViewModel: MacroPcaViewModel = viewModel(),
     macroRegimeViewModel: MacroRegimeViewModel = viewModel(),
     updateViewModel: UpdateViewModel = viewModel()
@@ -93,19 +89,6 @@ fun SeanAnalyticsRoot(
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Rounded.Insights, contentDescription = "Commodity PCA") },
-                    label = { Text("Commodity PCA") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ElectricBlue,
-                        selectedTextColor = ElectricBlue,
-                        unselectedIconColor = TextSecondary,
-                        unselectedTextColor = TextSecondary,
-                        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
-                    )
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Rounded.AutoGraph, contentDescription = "Macro PCA Forecast") },
                     label = { Text("Macro PCA") },
                     colors = NavigationBarItemDefaults.colors(
@@ -117,8 +100,8 @@ fun SeanAnalyticsRoot(
                     )
                 )
                 NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Rounded.Hub, contentDescription = "Macro Regime Network") },
                     label = { Text("Regime Net") },
                     colors = NavigationBarItemDefaults.colors(
@@ -140,14 +123,7 @@ fun SeanAnalyticsRoot(
                 modifier = Modifier.padding(innerPadding)
             )
 
-            1 -> CommodityPcaScreen(
-                viewModel = commodityPcaViewModel,
-                updateAvailable = updateState.updateAvailable,
-                onUpdateClick = { updateViewModel.openDialog() },
-                modifier = Modifier.padding(innerPadding)
-            )
-
-            2 -> MacroPcaScreen(
+            1 -> MacroPcaScreen(
                 viewModel = macroPcaViewModel,
                 updateAvailable = updateState.updateAvailable,
                 onUpdateClick = { updateViewModel.openDialog() },

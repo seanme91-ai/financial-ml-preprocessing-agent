@@ -1,10 +1,9 @@
-# Financial ML Preprocessing, Cross-Asset Exploration & Commodity PCA Pipeline (Agents 1–4)
+# Financial ML Preprocessing, Cross-Asset Exploration, Macro-PCA & Macro Regime Pipeline
 
-A reproducible, strictly causal (zero lookahead bias) four-agent Python pipeline that:
+A reproducible, strictly causal (zero lookahead bias) multi-agent Python pipeline that:
 1. **Agent 1 (`fetch_daily_data.py`)**: Fetches strict settled Mon–Fri closes across 49 global multi-asset series (including RBOB Gasoline, Heating Oil, Soybean Oil, Soybean Meal, and USD/MYR) and appends daily updates to the source Google Sheet (with automatic historical column backfill when new Yahoo series are added).
 2. **Agent 2 (`pipeline.py`)**: Audits data validity, fixes verified data corruptions while preserving genuine historical market events, engineers 55 cross-asset ratios/spreads/refining cracks/soy crush/FX crosses, generates a strictly causal ML-ready feature matrix, and publishes 5 formatted tabs to the `Preprocessed Data` Google Sheet.
 3. **Agent 3 (`data_exploration.py`)**: Consumes Agent 2's `ML_Ready_Dataset`, runs **Full-Sample PCA**, **Strictly Causal Rolling PCA (252d & 63d)**, **Maximum Likelihood Factor Analysis (Varimax + Promax)**, and **Hierarchical Agglomerative Clustering (+ Hierarchical Risk Parity)** across 40 daily-traded assets, and publishes 10 formatted analytical & visual tabs to the `3. Data Exploration - PCA, FA, Clustering` Google Sheet.
-4. **Agent 4 (`commodity_pca.py`)**: Consumes Agent 2's commodity data (`Preprocessed_Data`, `Cross_Asset_Ratios`, `ML_Ready_Dataset`), runs **four separate Commodity PCA models** (**1. Level Prices (15)**, **2. Returns (15)**, **3. Price Ratios (13)**, **4. Ratio Returns (13)**) plus strictly causal 252d/63d **Commodity Systemic Regime** tracking, and publishes 10 formatted tabs (with heatmaps & 12 native charts) to the `4. Data Exploration - Commodity PCA` Google Sheet.
 
 ## Directory Structure
 
@@ -12,13 +11,15 @@ A reproducible, strictly causal (zero lookahead bias) four-agent Python pipeline
 financial-ml-preprocessing-agent/
 ├── .github/
 │   └── workflows/
-│       └── run-pipeline.yml              # Tue-Sat 09:00 SGT (Mon-Fri settled closes) & push runner (Agents 1-4)
+│       ├── run-pipeline.yml              # Tue-Sat 09:00 SGT (Mon-Fri settled closes) & push runner
+│       └── build-android.yml             # Signed SeanAnalytics Android APK & version.json publisher
 ├── apps_script/
 │   └── Code.gs                           # Google Apps Script Web App bridge (read/append/publish/heatmaps/charts)
-├── fetch_daily_data.py                   # Agent 1: Daily 44-asset market data fetcher & sheet appender
+├── fetch_daily_data.py                   # Agent 1: Daily multi-asset market data fetcher & sheet appender
 ├── pipeline.py                           # Agent 2: End-to-end causal ML preprocessing & ratio pipeline
 ├── data_exploration.py                   # Agent 3: Multi-asset PCA, Rolling PCA, Factor Analysis & Clustering
-├── commodity_pca.py                      # Agent 4: 4-Panel Commodity PCA (Levels/Returns/Ratios/Ratio Returns) & Regime
+├── macro_pca_regression.py               # Agent 6: Macro-PCA factor regression & cross-asset forecast
+├── macro_regime_network.py               # Agent 7: EconMoE-Net v4 Macro Regime Network
 ├── GEMINI.md                             # Antigravity workspace rule for auto-pushing edits
 ├── requirements.txt                      # Python dependencies
 ├── .env.example                          # Environment variable template
@@ -28,17 +29,8 @@ financial-ml-preprocessing-agent/
     │   └── financial_data_raw.csv        # Raw baseline dataset
     ├── processed/                        # Agent 2 outputs (gitignored; uploaded as Actions artifacts)
     ├── exploration/                      # Agent 3 outputs (gitignored; uploaded as Actions artifacts)
-    └── commodity_pca/                    # Agent 4 outputs (gitignored; uploaded as Actions artifacts)
-        ├── Executive_Summary.csv
-        ├── Visual_Dashboard.csv
-        ├── PCA1_Level_Prices.csv
-        ├── PCA2_Commodity_Returns.csv
-        ├── PCA3_Price_Ratios.csv
-        ├── PCA4_Ratio_Returns.csv
-        ├── PCA_Scores_Levels_Returns.csv
-        ├── PCA_Scores_Ratios.csv
-        ├── Commodity_Systemic_Regime.csv
-        └── Regime_Snapshots_and_Peaks.csv
+    ├── macro_pca/                        # Agent 6 outputs (gitignored; uploaded as Actions artifacts)
+    └── macro_regime/                     # Agent 7 outputs (gitignored; uploaded as Actions artifacts)
 ```
 
 ## Prerequisites
@@ -87,27 +79,15 @@ py data_exploration.py --skip-fetch --skip-upload
 py data_exploration.py --skip-fetch
 ```
 
-### Agent 4: Commodity PCA (4 Separate Panels + Commodity Systemic Regime)
-```powershell
-# Full standalone run (fetches Agent 2 tabs and publishes 10 formatted tabs + 10 charts)
-py commodity_pca.py --source-id <AGENT2_SHEET_ID> --dest-id <AGENT4_SHEET_ID>
-
-# Fast offline re-run from local Agent 2 CSVs without uploading
-py commodity_pca.py --skip-fetch --skip-upload
-
-# Chained upload right after Agent 2 via Apps Script
-py commodity_pca.py --skip-fetch --backend webapp
-```
-
 ## Running on GitHub Actions
 
-This repository includes [`.github/workflows/run-pipeline.yml`](.github/workflows/run-pipeline.yml), which runs Agents 1 → 2 → 3 → 4 automatically on every push to `main`, Tue–Sat at 09:00 SGT, and manually from the **Actions** tab.
+This repository includes [`.github/workflows/run-pipeline.yml`](.github/workflows/run-pipeline.yml), which runs Agents 1 → 2 → 3 → 6 → 7 automatically on every push to `main`, Tue–Sat at 09:00 SGT, and manually from the **Actions** tab.
 
-- **Without secrets configured**: The workflow runs Agents 2, 3, and 4 in offline verification mode (`--skip-fetch --skip-upload`) using `data/raw/financial_data_raw.csv` and uploads `processed-ml-datasets`, `data-exploration-outputs`, and `commodity-pca-outputs` as downloadable workflow artifacts.
+- **Without secrets configured**: The workflow runs in offline verification mode (`--skip-fetch --skip-upload`) using `data/raw/financial_data_raw.csv` and uploads processed outputs as downloadable workflow artifacts.
 - **With Google Sheets sync enabled (Option A — Google Apps Script, no Google Cloud needed):**
   1. Open your destination Google Sheet (`2. Preprocessed Data`) and click **Extensions → Apps Script**.
-  2. Paste [`apps_script/Code.gs`](apps_script/Code.gs), replace `API_TOKEN` with a strong secret token, and click **Deploy → New deployment → Web app** (*Execute as: Me*, *Who has access: Anyone*). *(Includes `apply_color_scales` and `rebuild_charts` so daily runs automatically refresh all heatmaps and native charts for both Agent 3 and Agent 4.)*
-  3. Add `APPS_SCRIPT_URL`, `APPS_SCRIPT_TOKEN`, `SOURCE_SHEET_ID`, `DEST_SHEET_ID`, `EXPLORATION_SHEET_ID`, and `COMMODITY_PCA_SHEET_ID` as GitHub repository secrets under **Settings → Secrets and variables → Actions**.
+  2. Paste [`apps_script/Code.gs`](apps_script/Code.gs), replace `API_TOKEN` with a strong secret token, and click **Deploy → New deployment → Web app** (*Execute as: Me*, *Who has access: Anyone*). *(Includes `apply_color_scales` and `rebuild_charts` so daily runs automatically refresh all heatmaps and native charts.)*
+  3. Add `APPS_SCRIPT_URL`, `APPS_SCRIPT_TOKEN`, `SOURCE_SHEET_ID`, `DEST_SHEET_ID`, `EXPLORATION_SHEET_ID`, `MACRO_PCA_SHEET_ID`, and `MACRO_REGIME_SHEET_ID` as GitHub repository secrets under **Settings → Secrets and variables → Actions**.
 - **With Google Sheets sync enabled (Option B — Google Cloud Service Account):**
   1. In Google Cloud Console, enable the **Google Sheets API**, create a **Service Account**, and download its JSON key.
   2. Share your source Google Sheet (**Viewer**) and destination Google Sheets (**Editor**) with the service account's email address.

@@ -1,4 +1,4 @@
-name: Daily Financial Data Update, ML Preprocessing, Exploration, Commodity PCA, Macro-PCA & Macro Regime Network (Agents 1-4, 6 & 7)
+name: Daily Financial Data Update, ML Preprocessing, Exploration, Macro-PCA & Macro Regime Network (Agents 1-3, 6 & 7)
 
 on:
   schedule:
@@ -15,17 +15,12 @@ on:
   workflow_dispatch:
     inputs:
       skip_daily_fetch:
-        description: "Skip Agent 1 daily market fetch (run Agents 2-4 & 6 only)"
+        description: "Skip Agent 1 daily market fetch (run Agents 2-3, 6 & 7 only)"
         required: false
         default: false
         type: boolean
       skip_exploration:
         description: "Skip Agent 3 data exploration (PCA, Rolling PCA, FA, Clustering)"
-        required: false
-        default: false
-        type: boolean
-      skip_commodity_pca:
-        description: "Skip Agent 4 commodity PCA (Levels, Returns, Ratios, Ratio Returns & Regime)"
         required: false
         default: false
         type: boolean
@@ -35,7 +30,7 @@ on:
         default: false
         type: boolean
       skip_macro_regime:
-        description: "Skip Agent 7 EconMoE-Net v2 zero-training Macro Regime Network"
+        description: "Skip Agent 7 EconMoE-Net v4 Macro Regime Network"
         required: false
         default: false
         type: boolean
@@ -113,26 +108,6 @@ jobs:
             python data_exploration.py --skip-fetch --skip-upload
           fi
 
-      - name: "Agent 4: Run Commodity PCA (Levels, Returns, Ratios, Ratio Returns & Regime, 10 tabs)"
-        if: ${{ inputs.skip_commodity_pca != true }}
-        env:
-          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
-          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          DEST_SHEET_ID: ${{ secrets.DEST_SHEET_ID }}
-          COMMODITY_PCA_SHEET_ID: ${{ secrets.COMMODITY_PCA_SHEET_ID }}
-        run: |
-          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ] && [ -n "$COMMODITY_PCA_SHEET_ID" ]; then
-            echo "Running Agent 4 (commodity_pca.py) from freshly processed Agent 2 dataset via Apps Script..."
-            python commodity_pca.py --skip-fetch --backend webapp
-          elif [ -n "$GOOGLE_SERVICE_ACCOUNT_JSON" ] && [ -n "$COMMODITY_PCA_SHEET_ID" ]; then
-            echo "Running Agent 4 (commodity_pca.py) via Google Sheets API..."
-            python commodity_pca.py --skip-fetch --backend api
-          else
-            echo "::notice::COMMODITY_PCA_SHEET_ID or Google Sheets cloud credentials not set. Running Agent 4 offline verification."
-            python commodity_pca.py --skip-fetch --skip-upload
-          fi
-
       - name: "Agent 6: Run Macro-PCA Factor Regression & Cross-Asset Return Forecast (7 tabs + 8 charts)"
         if: ${{ inputs.skip_macro_pca != true }}
         env:
@@ -166,16 +141,12 @@ jobs:
             python macro_regime_network.py --skip-fetch --skip-upload
           fi
 
-      - name: Publish mobile JSON feeds (market_data, commodity_pca, macro_pca & macro_regime) to data branch
+      - name: Publish mobile JSON feeds (market_data, macro_pca & macro_regime) to data branch
         run: |
           TMP_DIR=$(mktemp -d)
           COPIED=0
           if [ -f data/processed/market_data.json ]; then
             cp data/processed/market_data.json "$TMP_DIR/market_data.json"
-            COPIED=1
-          fi
-          if [ -f data/commodity_pca/commodity_pca.json ]; then
-            cp data/commodity_pca/commodity_pca.json "$TMP_DIR/commodity_pca.json"
             COPIED=1
           fi
           if [ -f data/macro_pca/macro_pca.json ]; then
@@ -216,16 +187,6 @@ jobs:
         with:
           name: data-exploration-outputs
           path: data/exploration/*.csv
-          retention-days: 14
-
-      - name: Upload commodity PCA CSV outputs (Agent 4)
-        if: ${{ inputs.skip_commodity_pca != true }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: commodity-pca-outputs
-          path: |
-            data/commodity_pca/*.csv
-            data/commodity_pca/commodity_pca.json
           retention-days: 14
 
       - name: Upload Macro-PCA regression & forecast outputs (Agent 6)

@@ -16,7 +16,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = ciVersionCode
-        versionName = "1.7.1"
+        versionName = "1.7.2"
 
         buildConfigField("String", "GIT_COMMIT", "\"$ciGitCommit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
