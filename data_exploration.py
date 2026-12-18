@@ -128,7 +128,13 @@ ASSET_META: dict[str, tuple[str, str, bool]] = {
     "chg1d_cn_lpr5y": ("China 5Y LPR", "Policy Rate (Stepped)", False),
 }
 
-LATE_INCEPTION_COLS = {"ret1d_bndx", "chg1d_cn_lpr5y"}
+LATE_INCEPTION_COLS = {
+    "ret1d_bndx",
+    "chg1d_cn_lpr5y",
+    "chg1d_us_hy_oas",
+    "chg1d_uk6m",
+    "chg1d_uk30y",
+}
 
 # Bellwether assets tracked daily in Rolling_PCA_Dynamics
 ROLLING_PC1_TRACKED: list[tuple[str, str]] = [
@@ -1477,7 +1483,11 @@ def run_universe_sensitivities(ml_df: pd.DataFrame, daily_35_cols: list[str]) ->
     results: list[dict[str, Any]] = []
 
     def eval_universe(name: str, sub_df: pd.DataFrame, notes: str, winsor: bool = False) -> None:
-        X = sub_df.to_numpy(dtype=np.float64)
+        valid_cols = [
+            c for c in sub_df.columns
+            if sub_df[c].notna().all() and float(sub_df[c].std(ddof=1)) > 1e-12
+        ]
+        X = sub_df[valid_cols].to_numpy(dtype=np.float64)
         n, p = X.shape
         Z, _, _ = standardize_matrix(X)
         if winsor:

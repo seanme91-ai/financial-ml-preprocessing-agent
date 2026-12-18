@@ -66,6 +66,44 @@ RATE_POLICY_COLS = [
     "China 5Y LPR (pct)",
 ]
 
+# Multi-maturity sovereign yield curve columns across 7 major economies (34 new + 5 existing = 39 curve tenors)
+YIELD_CURVE_EXT_COLS = [
+    "US 3M Yield (pct)",
+    "US 6M Yield (pct)",
+    "US 1Y Yield (pct)",
+    "US 5Y Yield (pct)",
+    "EA 3M Yield (pct)",
+    "EA 6M Yield (pct)",
+    "EA 1Y Yield (pct)",
+    "EA 2Y Yield (pct)",
+    "EA 5Y Yield (pct)",
+    "EA 10Y Yield (pct)",
+    "EA 30Y Yield (pct)",
+    "UK 6M Yield (pct)",
+    "UK 1Y Yield (pct)",
+    "UK 2Y Yield (pct)",
+    "UK 5Y Yield (pct)",
+    "UK 10Y Yield (pct)",
+    "UK 20Y Yield (pct)",
+    "UK 30Y Yield (pct)",
+    "JP 1Y Yield (pct)",
+    "JP 2Y Yield (pct)",
+    "JP 5Y Yield (pct)",
+    "JP 10Y Yield (pct)",
+    "JP 30Y Yield (pct)",
+    "CA 2Y Yield (pct)",
+    "CA 5Y Yield (pct)",
+    "CA 10Y Yield (pct)",
+    "CA 30Y Yield (pct)",
+    "SG 1Y Yield (pct)",
+    "SG 2Y Yield (pct)",
+    "SG 5Y Yield (pct)",
+    "SG 20Y Yield (pct)",
+    "China 2Y Yield (pct)",
+    "China 5Y Yield (pct)",
+    "China 30Y Yield (pct)",
+]
+
 RATE_MARKET_COLS = [
     "US 2Y Yield (pct)",
     "US 10Y Yield (pct)",
@@ -76,7 +114,7 @@ RATE_MARKET_COLS = [
     "SG 10Y Yield (pct)",
     "HK 1M HIBOR (pct)",
     "China 10Y Yield (pct)",
-]
+] + YIELD_CURVE_EXT_COLS
 
 ALL_RATE_COLS = RATE_MARKET_COLS + RATE_POLICY_COLS
 
@@ -143,19 +181,53 @@ ASSET_SLUGS: dict[str, str] = {
     "USD/CNY": "usdcny",
     "USD/SGD": "usdsgd",
     "USD/MYR": "usdmyr",
+    "US 3M Yield (pct)": "us3m",
+    "US 6M Yield (pct)": "us6m",
+    "US 1Y Yield (pct)": "us1y",
     "US 2Y Yield (pct)": "us2y",
+    "US 5Y Yield (pct)": "us5y",
     "US 10Y Yield (pct)": "us10y",
     "US 30Y Yield (pct)": "us30y",
+    "EA 3M Yield (pct)": "ea3m",
+    "EA 6M Yield (pct)": "ea6m",
+    "EA 1Y Yield (pct)": "ea1y",
+    "EA 2Y Yield (pct)": "ea2y",
+    "EA 5Y Yield (pct)": "ea5y",
+    "EA 10Y Yield (pct)": "ea10y",
+    "EA 30Y Yield (pct)": "ea30y",
+    "UK 6M Yield (pct)": "uk6m",
+    "UK 1Y Yield (pct)": "uk1y",
+    "UK 2Y Yield (pct)": "uk2y",
+    "UK 5Y Yield (pct)": "uk5y",
+    "UK 10Y Yield (pct)": "uk10y",
+    "UK 20Y Yield (pct)": "uk20y",
+    "UK 30Y Yield (pct)": "uk30y",
+    "JP 1Y Yield (pct)": "jp1y",
+    "JP 2Y Yield (pct)": "jp2y",
+    "JP 5Y Yield (pct)": "jp5y",
+    "JP 10Y Yield (pct)": "jp10y",
+    "JP 30Y Yield (pct)": "jp30y",
+    "CA 2Y Yield (pct)": "ca2y",
+    "CA 5Y Yield (pct)": "ca5y",
+    "CA 10Y Yield (pct)": "ca10y",
+    "CA 30Y Yield (pct)": "ca30y",
     "Fed Funds Rate (pct)": "fedfunds",
     "ECB Deposit Rate (pct)": "ecb_dep",
     "BOJ Policy Rate (pct)": "boj_rate",
     "SG SORA (pct)": "sg_sora",
+    "SG 1Y Yield (pct)": "sg1y",
+    "SG 2Y Yield (pct)": "sg2y",
+    "SG 5Y Yield (pct)": "sg5y",
     "SG 10Y Yield (pct)": "sg10y",
+    "SG 20Y Yield (pct)": "sg20y",
     "HK Base Rate (pct)": "hk_base",
     "HK 1M HIBOR (pct)": "hk_hibor1m",
     "China 1Y LPR (pct)": "cn_lpr1y",
     "China 5Y LPR (pct)": "cn_lpr5y",
+    "China 2Y Yield (pct)": "cn2y",
+    "China 5Y Yield (pct)": "cn5y",
     "China 10Y Yield (pct)": "cn10y",
+    "China 30Y Yield (pct)": "cn30y",
     "US Exports (BOPTEXP, M USD)": "us_boptexp",
     "US Imports (BOPTIMP, M USD)": "us_boptimp",
     "US Trade Balance (BOPGSTB, M USD)": "us_bopgstb",
@@ -212,19 +284,53 @@ ASSET_CATEGORIES: dict[str, str] = {
     "USD/CNY": "FX Spot",
     "USD/SGD": "FX Spot",
     "USD/MYR": "FX Spot",
-    "US 2Y Yield (pct)": "Sovereign Yield",
-    "US 10Y Yield (pct)": "Sovereign Yield",
-    "US 30Y Yield (pct)": "Sovereign Yield",
+    "US 3M Yield (pct)": "Sovereign Yield (US Curve)",
+    "US 6M Yield (pct)": "Sovereign Yield (US Curve)",
+    "US 1Y Yield (pct)": "Sovereign Yield (US Curve)",
+    "US 2Y Yield (pct)": "Sovereign Yield (US Curve)",
+    "US 5Y Yield (pct)": "Sovereign Yield (US Curve)",
+    "US 10Y Yield (pct)": "Sovereign Yield (US Curve)",
+    "US 30Y Yield (pct)": "Sovereign Yield (US Curve)",
+    "EA 3M Yield (pct)": "Sovereign Yield (Euro Area Curve)",
+    "EA 6M Yield (pct)": "Sovereign Yield (Euro Area Curve)",
+    "EA 1Y Yield (pct)": "Sovereign Yield (Euro Area Curve)",
+    "EA 2Y Yield (pct)": "Sovereign Yield (Euro Area Curve)",
+    "EA 5Y Yield (pct)": "Sovereign Yield (Euro Area Curve)",
+    "EA 10Y Yield (pct)": "Sovereign Yield (Euro Area Curve)",
+    "EA 30Y Yield (pct)": "Sovereign Yield (Euro Area Curve)",
+    "UK 6M Yield (pct)": "Sovereign Yield (UK Gilt Curve)",
+    "UK 1Y Yield (pct)": "Sovereign Yield (UK Gilt Curve)",
+    "UK 2Y Yield (pct)": "Sovereign Yield (UK Gilt Curve)",
+    "UK 5Y Yield (pct)": "Sovereign Yield (UK Gilt Curve)",
+    "UK 10Y Yield (pct)": "Sovereign Yield (UK Gilt Curve)",
+    "UK 20Y Yield (pct)": "Sovereign Yield (UK Gilt Curve)",
+    "UK 30Y Yield (pct)": "Sovereign Yield (UK Gilt Curve)",
+    "JP 1Y Yield (pct)": "Sovereign Yield (Japan JGB Curve)",
+    "JP 2Y Yield (pct)": "Sovereign Yield (Japan JGB Curve)",
+    "JP 5Y Yield (pct)": "Sovereign Yield (Japan JGB Curve)",
+    "JP 10Y Yield (pct)": "Sovereign Yield (Japan JGB Curve)",
+    "JP 30Y Yield (pct)": "Sovereign Yield (Japan JGB Curve)",
+    "CA 2Y Yield (pct)": "Sovereign Yield (Canada GoC Curve)",
+    "CA 5Y Yield (pct)": "Sovereign Yield (Canada GoC Curve)",
+    "CA 10Y Yield (pct)": "Sovereign Yield (Canada GoC Curve)",
+    "CA 30Y Yield (pct)": "Sovereign Yield (Canada GoC Curve)",
     "Fed Funds Rate (pct)": "Central Bank Policy Rate",
     "ECB Deposit Rate (pct)": "Central Bank Policy Rate",
     "BOJ Policy Rate (pct)": "Central Bank Policy Rate",
     "SG SORA (pct)": "Money Market Rate (Monthly Step)",
-    "SG 10Y Yield (pct)": "Sovereign Yield (Monthly Step)",
+    "SG 1Y Yield (pct)": "Sovereign Yield (SG Curve, Monthly Step)",
+    "SG 2Y Yield (pct)": "Sovereign Yield (SG Curve, Monthly Step)",
+    "SG 5Y Yield (pct)": "Sovereign Yield (SG Curve, Monthly Step)",
+    "SG 10Y Yield (pct)": "Sovereign Yield (SG Curve, Monthly Step)",
+    "SG 20Y Yield (pct)": "Sovereign Yield (SG Curve, Monthly Step)",
     "HK Base Rate (pct)": "Central Bank Policy Rate",
     "HK 1M HIBOR (pct)": "Money Market Rate",
     "China 1Y LPR (pct)": "Central Bank Policy Rate",
     "China 5Y LPR (pct)": "Central Bank Policy Rate",
-    "China 10Y Yield (pct)": "Sovereign Yield",
+    "China 2Y Yield (pct)": "Sovereign Yield (China CGB Curve)",
+    "China 5Y Yield (pct)": "Sovereign Yield (China CGB Curve)",
+    "China 10Y Yield (pct)": "Sovereign Yield (China CGB Curve)",
+    "China 30Y Yield (pct)": "Sovereign Yield (China CGB Curve)",
     "US Exports (BOPTEXP, M USD)": "US Macro Trade (Monthly Step)",
     "US Imports (BOPTIMP, M USD)": "US Macro Trade (Monthly Step)",
     "US Trade Balance (BOPGSTB, M USD)": "US Macro Trade (Monthly Step)",
@@ -1020,6 +1126,26 @@ def engineer_cross_asset_ratios(clean_df: pd.DataFrame) -> tuple[pd.DataFrame, l
     add_ratio("SGD_CNY_Cross", safe_pos_ratio(d["USD/CNY"], d["USD/SGD"]), "Macro Curves & FX Crosses", "USD/CNY / USD/SGD", "Synthetic SGD/CNY cross rate (ASEAN MAS NEER hub vs China currency)", "Ratio")
     add_ratio("SGD_MYR_Cross", safe_pos_ratio(d["USD/MYR"], d["USD/SGD"]), "Macro Curves & FX Crosses", "USD/MYR / USD/SGD", "Synthetic SGD/MYR cross rate (Singapore-Malaysia ASEAN trade & capital corridor)", "Ratio")
 
+    # 6b. Global Sovereign Yield Curve Slopes & Cross-Country 10Y Differentials (13)
+    yc_spread_defs = [
+        ("US_10Y_3M_Spread", "US 10Y Yield (pct)", "US 3M Yield (pct)", "US 10Y - US 3M (pct pts)", "NY Fed benchmark US recession-probability yield curve slope"),
+        ("EA_10Y_2Y_Spread", "EA 10Y Yield (pct)", "EA 2Y Yield (pct)", "EA 10Y - EA 2Y (pct pts)", "Euro Area AAA sovereign 2s10s yield curve slope"),
+        ("EA_10Y_3M_Spread", "EA 10Y Yield (pct)", "EA 3M Yield (pct)", "EA 10Y - EA 3M (pct pts)", "Euro Area AAA 3m10y sovereign curve slope"),
+        ("UK_10Y_2Y_Spread", "UK 10Y Yield (pct)", "UK 2Y Yield (pct)", "UK 10Y - UK 2Y (pct pts)", "UK Gilt 2s10s yield curve slope"),
+        ("JP_10Y_2Y_Spread", "JP 10Y Yield (pct)", "JP 2Y Yield (pct)", "JP 10Y - JP 2Y (pct pts)", "Japan JGB 2s10s curve slope (BOJ YCC & normalization gauge)"),
+        ("JP_30Y_10Y_Spread", "JP 30Y Yield (pct)", "JP 10Y Yield (pct)", "JP 30Y - JP 10Y (pct pts)", "Japan super-long JGB 10s30s fiscal & life-insurer term premium"),
+        ("CN_10Y_2Y_Spread", "China 10Y Yield (pct)", "China 2Y Yield (pct)", "China 10Y - China 2Y (pct pts)", "China CGB 2s10s domestic growth & PBOC liquidity slope"),
+        ("SG_10Y_2Y_Spread", "SG 10Y Yield (pct)", "SG 2Y Yield (pct)", "SG 10Y - SG 2Y (pct pts)", "Singapore SGS 2s10s sovereign curve slope"),
+        ("CA_10Y_2Y_Spread", "CA 10Y Yield (pct)", "CA 2Y Yield (pct)", "CA 10Y - CA 2Y (pct pts)", "Canada GoC 2s10s sovereign yield curve slope"),
+        ("US_EA_10Y_Spread", "US 10Y Yield (pct)", "EA 10Y Yield (pct)", "US 10Y - EA 10Y (pct pts)", "Transatlantic US vs Euro Area 10Y sovereign yield spread (EUR/USD driver)"),
+        ("US_UK_10Y_Spread", "US 10Y Yield (pct)", "UK 10Y Yield (pct)", "US 10Y - UK 10Y (pct pts)", "US vs UK 10Y sovereign yield differential (GBP/USD driver)"),
+        ("US_JP_10Y_Spread", "US 10Y Yield (pct)", "JP 10Y Yield (pct)", "US 10Y - JP 10Y (pct pts)", "US vs Japan 10Y sovereign yield differential (key USD/JPY driver)"),
+        ("US_CA_10Y_Spread", "US 10Y Yield (pct)", "CA 10Y Yield (pct)", "US 10Y - CA 10Y (pct pts)", "US vs Canada 10Y sovereign yield differential"),
+    ]
+    for sname, c_hi, c_lo, formula, meaning in yc_spread_defs:
+        if c_hi in d.columns and c_lo in d.columns:
+            add_ratio(sname, d[c_hi] - d[c_lo], "Global Yield Curves", formula, meaning, "Spread")
+
     # 7. US Macroeconomic Liquidity, Fiscal, Trade, CapEx & Real-Rate Ratios (9)
     if "US Exports (BOPTEXP, M USD)" in d.columns and "US Imports (BOPTIMP, M USD)" in d.columns:
         add_ratio(
@@ -1168,7 +1294,13 @@ def build_ml_dataset(
 
     # 2. 1-day stationary asset returns / diffs (44)
     num_cols = [c for c in clean_df.columns if c != "Date"]
-    late_inception_assets = {"Global Agg Bond (BNDX)", "China 5Y LPR (pct)"}
+    late_inception_assets = {
+        "Global Agg Bond (BNDX)",
+        "China 5Y LPR (pct)",
+        "US HY Credit Spread (BAMLH0A0HYM2, pct)",
+        "UK 6M Yield (pct)",
+        "UK 30Y Yield (pct)",
+    }
     late_feature_names: set[str] = set()
 
     for col in num_cols:
@@ -1236,6 +1368,16 @@ def build_ml_dataset(
         "US_CN_10Y_Spread",
         "Fed_ECB_Rate_Spread",
     ]
+    for extra_sp in (
+        "US_10Y_3M_Spread",
+        "EA_10Y_2Y_Spread",
+        "UK_10Y_2Y_Spread",
+        "JP_10Y_2Y_Spread",
+        "US_EA_10Y_Spread",
+        "US_JP_10Y_Spread",
+    ):
+        if extra_sp in ratios_df.columns:
+            core_spread_1d.append(extra_sp)
 
     for rcol in core_ratio_1d:
         slug = rcol.lower().replace("_ratio", "")
@@ -1330,6 +1472,16 @@ def build_ml_dataset(
         "US_CN_10Y_Spread",
         "Fed_ECB_Rate_Spread",
     ]
+    for extra_sp in (
+        "US_10Y_3M_Spread",
+        "EA_10Y_2Y_Spread",
+        "UK_10Y_2Y_Spread",
+        "JP_10Y_2Y_Spread",
+        "US_EA_10Y_Spread",
+        "US_JP_10Y_Spread",
+    ):
+        if extra_sp in ratios_df.columns:
+            z_spreads.append(extra_sp)
 
     for w in (63, 252):
         for rcol in z_ratios:

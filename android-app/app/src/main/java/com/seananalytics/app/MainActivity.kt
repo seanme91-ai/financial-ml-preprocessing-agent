@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -29,6 +30,8 @@ import com.seananalytics.app.ui.MacroRegimeScreen
 import com.seananalytics.app.ui.MacroRegimeViewModel
 import com.seananalytics.app.ui.MarketsScreen
 import com.seananalytics.app.ui.MarketsViewModel
+import com.seananalytics.app.ui.YieldCurveScreen
+import com.seananalytics.app.ui.YieldCurveViewModel
 import com.seananalytics.app.ui.theme.ElectricBlue
 import com.seananalytics.app.ui.theme.NavyBackground
 import com.seananalytics.app.ui.theme.NavySurface
@@ -52,6 +55,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SeanAnalyticsRoot(
     marketsViewModel: MarketsViewModel = viewModel(),
+    yieldCurveViewModel: YieldCurveViewModel = viewModel(),
     macroPcaViewModel: MacroPcaViewModel = viewModel(),
     macroRegimeViewModel: MacroRegimeViewModel = viewModel(),
     updateViewModel: UpdateViewModel = viewModel()
@@ -77,7 +81,7 @@ fun SeanAnalyticsRoot(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Rounded.ShowChart, contentDescription = "Markets") },
-                    label = { Text("Markets") },
+                    label = { Text("Markets", maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = ElectricBlue,
                         selectedTextColor = ElectricBlue,
@@ -89,8 +93,8 @@ fun SeanAnalyticsRoot(
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Rounded.AutoGraph, contentDescription = "Macro PCA Forecast") },
-                    label = { Text("Macro PCA") },
+                    icon = { Icon(Icons.Rounded.Timeline, contentDescription = "Yield Curves") },
+                    label = { Text("Yields", maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = ElectricBlue,
                         selectedTextColor = ElectricBlue,
@@ -102,8 +106,21 @@ fun SeanAnalyticsRoot(
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Rounded.AutoGraph, contentDescription = "Macro PCA Forecast") },
+                    label = { Text("Macro PCA", maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = ElectricBlue,
+                        selectedTextColor = ElectricBlue,
+                        unselectedIconColor = TextSecondary,
+                        unselectedTextColor = TextSecondary,
+                        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
+                    )
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Rounded.Hub, contentDescription = "Macro Regime Network") },
-                    label = { Text("Regime Net") },
+                    label = { Text("Regime Net", maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = ElectricBlue,
                         selectedTextColor = ElectricBlue,
@@ -123,7 +140,14 @@ fun SeanAnalyticsRoot(
                 modifier = Modifier.padding(innerPadding)
             )
 
-            1 -> MacroPcaScreen(
+            1 -> YieldCurveScreen(
+                viewModel = yieldCurveViewModel,
+                updateAvailable = updateState.updateAvailable,
+                onUpdateClick = { updateViewModel.openDialog() },
+                modifier = Modifier.padding(innerPadding)
+            )
+
+            2 -> MacroPcaScreen(
                 viewModel = macroPcaViewModel,
                 updateAvailable = updateState.updateAvailable,
                 onUpdateClick = { updateViewModel.openDialog() },

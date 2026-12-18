@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import csv
+import gzip
 import io
 import json
 import math
@@ -38,6 +39,8 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -127,6 +130,52 @@ FRED_SERIES_MAP: dict[str, tuple[str, str, int]] = {
     "US HY Credit Spread (BAMLH0A0HYM2, pct)": ("BAMLH0A0HYM2", "D", 2),
 }
 
+# Multi-maturity sovereign yield curve columns across 7 major economies (34 new + 5 existing = 39 curve tenors)
+# Existing: US 2Y/10Y/30Y, China 10Y, SG 10Y
+YIELD_CURVE_NEW_COLS: list[str] = [
+    # United States (adds 3M, 6M, 1Y, 5Y alongside existing 2Y, 10Y, 30Y)
+    "US 3M Yield (pct)",
+    "US 6M Yield (pct)",
+    "US 1Y Yield (pct)",
+    "US 5Y Yield (pct)",
+    # Euro Area AAA Sovereign Spot Curve (ECB)
+    "EA 3M Yield (pct)",
+    "EA 6M Yield (pct)",
+    "EA 1Y Yield (pct)",
+    "EA 2Y Yield (pct)",
+    "EA 5Y Yield (pct)",
+    "EA 10Y Yield (pct)",
+    "EA 30Y Yield (pct)",
+    # United Kingdom Nominal Gilt Spot Curve (Bank of England)
+    "UK 6M Yield (pct)",
+    "UK 1Y Yield (pct)",
+    "UK 2Y Yield (pct)",
+    "UK 5Y Yield (pct)",
+    "UK 10Y Yield (pct)",
+    "UK 20Y Yield (pct)",
+    "UK 30Y Yield (pct)",
+    # Japan Government Bond Curve (Ministry of Finance Japan)
+    "JP 1Y Yield (pct)",
+    "JP 2Y Yield (pct)",
+    "JP 5Y Yield (pct)",
+    "JP 10Y Yield (pct)",
+    "JP 30Y Yield (pct)",
+    # China Government Bond Curve (ChinaBond / EastMoney; alongside existing China 10Y)
+    "China 2Y Yield (pct)",
+    "China 5Y Yield (pct)",
+    "China 30Y Yield (pct)",
+    # Singapore Government Securities Curve (MAS / data.gov.sg; alongside existing SG 10Y)
+    "SG 1Y Yield (pct)",
+    "SG 2Y Yield (pct)",
+    "SG 5Y Yield (pct)",
+    "SG 20Y Yield (pct)",
+    # Canada Government Benchmark Bond Curve (Bank of Canada Valet)
+    "CA 2Y Yield (pct)",
+    "CA 5Y Yield (pct)",
+    "CA 10Y Yield (pct)",
+    "CA 30Y Yield (pct)",
+]
+
 # Preferred insertion anchor (insert new column immediately after anchor if missing from Sheet1)
 NEW_COL_ANCHORS: dict[str, str] = {
     "RBOB Gasoline (USD/gal)": "Natural Gas (USD/MMBtu)",
@@ -134,7 +183,41 @@ NEW_COL_ANCHORS: dict[str, str] = {
     "Soybean Oil (USc/lb)": "Soybeans (USc/bu)",
     "Soybean Meal (USD/st)": "Soybean Oil (USc/lb)",
     "USD/MYR": "USD/SGD",
-    "US Exports (BOPTEXP, M USD)": "China 10Y Yield (pct)",
+    "US 3M Yield (pct)": "USD/MYR",
+    "US 6M Yield (pct)": "US 3M Yield (pct)",
+    "US 1Y Yield (pct)": "US 6M Yield (pct)",
+    "US 5Y Yield (pct)": "US 2Y Yield (pct)",
+    "EA 3M Yield (pct)": "US 30Y Yield (pct)",
+    "EA 6M Yield (pct)": "EA 3M Yield (pct)",
+    "EA 1Y Yield (pct)": "EA 6M Yield (pct)",
+    "EA 2Y Yield (pct)": "EA 1Y Yield (pct)",
+    "EA 5Y Yield (pct)": "EA 2Y Yield (pct)",
+    "EA 10Y Yield (pct)": "EA 5Y Yield (pct)",
+    "EA 30Y Yield (pct)": "EA 10Y Yield (pct)",
+    "UK 6M Yield (pct)": "EA 30Y Yield (pct)",
+    "UK 1Y Yield (pct)": "UK 6M Yield (pct)",
+    "UK 2Y Yield (pct)": "UK 1Y Yield (pct)",
+    "UK 5Y Yield (pct)": "UK 2Y Yield (pct)",
+    "UK 10Y Yield (pct)": "UK 5Y Yield (pct)",
+    "UK 20Y Yield (pct)": "UK 10Y Yield (pct)",
+    "UK 30Y Yield (pct)": "UK 20Y Yield (pct)",
+    "JP 1Y Yield (pct)": "UK 30Y Yield (pct)",
+    "JP 2Y Yield (pct)": "JP 1Y Yield (pct)",
+    "JP 5Y Yield (pct)": "JP 2Y Yield (pct)",
+    "JP 10Y Yield (pct)": "JP 5Y Yield (pct)",
+    "JP 30Y Yield (pct)": "JP 10Y Yield (pct)",
+    "CA 2Y Yield (pct)": "JP 30Y Yield (pct)",
+    "CA 5Y Yield (pct)": "CA 2Y Yield (pct)",
+    "CA 10Y Yield (pct)": "CA 5Y Yield (pct)",
+    "CA 30Y Yield (pct)": "CA 10Y Yield (pct)",
+    "SG 1Y Yield (pct)": "SG SORA (pct)",
+    "SG 2Y Yield (pct)": "SG 1Y Yield (pct)",
+    "SG 5Y Yield (pct)": "SG 2Y Yield (pct)",
+    "SG 20Y Yield (pct)": "SG 10Y Yield (pct)",
+    "China 2Y Yield (pct)": "China 5Y LPR (pct)",
+    "China 5Y Yield (pct)": "China 2Y Yield (pct)",
+    "China 30Y Yield (pct)": "China 10Y Yield (pct)",
+    "US Exports (BOPTEXP, M USD)": "China 30Y Yield (pct)",
     "US Imports (BOPTIMP, M USD)": "US Exports (BOPTEXP, M USD)",
     "US Trade Balance (BOPGSTB, M USD)": "US Imports (BOPTIMP, M USD)",
     "US Fed Outlays (MTSO133FMS, M USD)": "US Trade Balance (BOPGSTB, M USD)",
@@ -163,14 +246,25 @@ DECIMALS_MAP: dict[str, int] = {
     "USD/CNY": 4,
     "USD/SGD": 4,
     "USD/MYR": 4,
+    **{col: 3 for col in YIELD_CURVE_NEW_COLS},
     **{col: dec for col, (_, _, dec) in FRED_SERIES_MAP.items()},
 }
 
 
-def http_get_text(url: str, timeout: int = 12) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+def http_get_bytes(url: str, timeout: int = 20) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"},
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+        raw = resp.read()
+        if str(resp.headers.get("Content-Encoding", "")).lower() == "gzip":
+            return gzip.decompress(raw)
+        return raw
+
+
+def http_get_text(url: str, timeout: int = 12) -> str:
+    return http_get_bytes(url, timeout=timeout).decode("utf-8", errors="replace")
 
 
 def safe_float(val: Any) -> float | None:
@@ -222,7 +316,7 @@ def fetch_yfinance_all(target_date: date) -> tuple[dict[str, float], dict[str, s
 
 
 def fetch_us_treasury(target_date: date) -> dict[str, float]:
-    """Official US Treasury daily yield curve CSV (2Y, 10Y, 30Y) on or before target_date."""
+    """Official US Treasury daily yield curve CSV (3M, 6M, 1Y, 2Y, 5Y, 10Y, 30Y) on or before target_date."""
     out: dict[str, float] = {}
     for yr in (target_date.year, target_date.year - 1):
         url = (
@@ -241,7 +335,11 @@ def fetch_us_treasury(target_date: date) -> dict[str, float]:
                 if row_dt > target_date:
                     continue
                 for col, key in [
+                    ("US 3M Yield (pct)", "3 Mo"),
+                    ("US 6M Yield (pct)", "6 Mo"),
+                    ("US 1Y Yield (pct)", "1 Yr"),
                     ("US 2Y Yield (pct)", "2 Yr"),
+                    ("US 5Y Yield (pct)", "5 Yr"),
                     ("US 10Y Yield (pct)", "10 Yr"),
                     ("US 30Y Yield (pct)", "30 Yr"),
                 ]:
@@ -345,7 +443,37 @@ def fetch_china_lpr() -> dict[str, float]:
 
 
 def fetch_china_10y(target_date: date) -> dict[str, float]:
-    """Official ChinaBond 10Y Government Bond Yield on or before target_date (with CNBC CN10Y fallback)."""
+    """Official ChinaBond / EastMoney CGB Yield Curve (2Y, 5Y, 10Y, 30Y) on or before target_date."""
+    out: dict[str, float] = {}
+    # Primary: EastMoney ChinaBond daily Treasury yield curve (includes 2Y, 5Y, 10Y, 30Y)
+    try:
+        em_url = (
+            "https://datacenter-web.eastmoney.com/api/data/v1/get?"
+            "reportName=RPTA_WEB_TREASURYYIELD"
+            "&columns=SOLAR_DATE,EMM00588704,EMM00166462,EMM00166466,EMM00166469"
+            "&pageSize=15&sortColumns=SOLAR_DATE&sortTypes=-1"
+        )
+        data = json.loads(http_get_text(em_url, timeout=12))
+        for rec in (data.get("result") or {}).get("data") or []:
+            row_dt = str(rec.get("SOLAR_DATE", ""))[:10].strip()
+            if row_dt and row_dt > target_date.isoformat():
+                continue
+            for col, key in [
+                ("China 2Y Yield (pct)", "EMM00588704"),
+                ("China 5Y Yield (pct)", "EMM00166462"),
+                ("China 10Y Yield (pct)", "EMM00166466"),
+                ("China 30Y Yield (pct)", "EMM00166469"),
+            ]:
+                if col not in out:
+                    v = safe_float(rec.get(key))
+                    if v is not None and 0.05 < v < 15.0:
+                        out[col] = v
+            if len(out) == 4:
+                return out
+    except Exception:
+        pass
+
+    # Fallback: Official ChinaBond historyQuery HTML (5Y, 10Y, 30Y)
     start_dt = target_date - timedelta(days=14)
     url = (
         f"https://yield.chinabond.com.cn/cbweb-pbc-web/pbc/historyQuery"
@@ -359,55 +487,314 @@ def fetch_china_10y(target_date: date) -> dict[str, float]:
                 re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", c)).strip()
                 for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)
             ]
-            if len(cells) >= 9 and "Government Bond Yield Curve" in cells[0]:
+            if len(cells) >= 10 and "Government Bond Yield Curve" in cells[0]:
                 row_dt = cells[1].strip()
                 if row_dt and row_dt > target_date.isoformat():
                     continue
-                v = safe_float(cells[8])  # 10Y column
-                if v is not None and 0.1 < v < 15.0:
-                    return {"China 10Y Yield (pct)": v}
+                for col, idx_c in [
+                    ("China 5Y Yield (pct)", 6),
+                    ("China 10Y Yield (pct)", 8),
+                    ("China 30Y Yield (pct)", 9),
+                ]:
+                    if col not in out:
+                        v = safe_float(cells[idx_c])
+                        if v is not None and 0.05 < v < 15.0:
+                            out[col] = v
+                if "China 10Y Yield (pct)" in out:
+                    break
     except Exception:
         pass
 
-    # Fallback: CNBC CN10Y quote
-    try:
-        cnbc_url = (
-            "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
-            "?symbols=CN10Y&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
-        )
-        data = json.loads(http_get_text(cnbc_url, timeout=10))
-        for q in data.get("FormattedQuoteResult", {}).get("FormattedQuote", []):
-            v = safe_float(q.get("last"))
-            if v is not None and 0.1 < v < 15.0:
-                return {"China 10Y Yield (pct)": v}
-    except Exception:
-        pass
-    return {}
+    # Final fallback: CNBC CN10Y quote
+    if "China 10Y Yield (pct)" not in out:
+        try:
+            cnbc_url = (
+                "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
+                "?symbols=CN10Y&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
+            )
+            data = json.loads(http_get_text(cnbc_url, timeout=10))
+            for q in data.get("FormattedQuoteResult", {}).get("FormattedQuote", []):
+                v = safe_float(q.get("last"))
+                if v is not None and 0.05 < v < 15.0:
+                    out["China 10Y Yield (pct)"] = v
+        except Exception:
+            pass
+    return out
 
 
 def fetch_mas_sg_10y(target_date: date) -> dict[str, float]:
-    """Official MAS Daily SGS Benchmark 10-Year Yield on or before target_date."""
+    """Official MAS Daily SGS Benchmark Yield Curve (1Y, 2Y, 5Y, 10Y, 20Y) on or before target_date."""
     url = "https://eservices.mas.gov.sg/statistics/fdanet/SgsBenchmarkIssuePrices.aspx"
     html = http_get_text(url, timeout=12)
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S)
-    latest_yield: float | None = None
+    out: dict[str, float] = {}
     for r in rows:
         cells = [
             re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", c)).strip()
             for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)
         ]
         cells = [c for c in cells if c and c != "&nbsp;"]
-        if len(cells) >= 10 and re.match(r"^\d{1,2}\s+[A-Za-z]{3}\s+\d{4}$", cells[0]):
+        if len(cells) >= 13 and re.match(r"^\d{1,2}\s+[A-Za-z]{3}\s+\d{4}$", cells[0]):
             try:
                 row_dt = datetime.strptime(cells[0], "%d %b %Y").date()
             except ValueError:
                 continue
             if row_dt > target_date:
                 continue
-            v = safe_float(cells[8])
-            if v is not None and 0.1 < v < 15.0:
-                latest_yield = v
-    return {"SG 10Y Yield (pct)": latest_yield} if latest_yield is not None else {}
+            # First table has yields (<20%); second table has bond prices (~100)
+            v10 = safe_float(cells[8])
+            if v10 is None or not (0.05 < v10 < 20.0):
+                continue
+            for col, idx_c in [
+                ("SG 1Y Yield (pct)", 2),
+                ("SG 2Y Yield (pct)", 4),
+                ("SG 5Y Yield (pct)", 6),
+                ("SG 10Y Yield (pct)", 8),
+                ("SG 20Y Yield (pct)", 12),
+            ]:
+                v = safe_float(cells[idx_c])
+                if v is not None and 0.05 < v < 20.0:
+                    out[col] = v
+    return out
+
+
+def fetch_ecb_yield_curve(target_date: date) -> dict[str, float]:
+    """Official ECB Euro Area AAA Sovereign Spot Yield Curve (3M, 6M, 1Y, 2Y, 5Y, 10Y, 30Y)."""
+    tenor_map = {
+        "SR_3M": "EA 3M Yield (pct)",
+        "SR_6M": "EA 6M Yield (pct)",
+        "SR_1Y": "EA 1Y Yield (pct)",
+        "SR_2Y": "EA 2Y Yield (pct)",
+        "SR_5Y": "EA 5Y Yield (pct)",
+        "SR_10Y": "EA 10Y Yield (pct)",
+        "SR_30Y": "EA 30Y Yield (pct)",
+    }
+    url = (
+        "https://data-api.ecb.europa.eu/service/data/YC/"
+        "B.U2.EUR.4F.G_N_A.SV_C_YM.SR_3M+SR_6M+SR_1Y+SR_2Y+SR_5Y+SR_10Y+SR_30Y"
+        "?lastNObservations=10&detail=dataonly&format=csvdata"
+    )
+    txt = http_get_text(url, timeout=18)
+    best: dict[str, tuple[str, float]] = {}
+    for row in csv.DictReader(io.StringIO(txt)):
+        dt_s = str(row.get("TIME_PERIOD", "")).strip()
+        if not dt_s or dt_s > target_date.isoformat():
+            continue
+        code = str(row.get("DATA_TYPE_FM", "")).strip()
+        col = tenor_map.get(code)
+        val = safe_float(row.get("OBS_VALUE"))
+        if col and val is not None:
+            if col not in best or dt_s >= best[col][0]:
+                best[col] = (dt_s, val)
+    return {col: val for col, (_, val) in best.items()}
+
+
+def _parse_boe_spot_xlsx(xlsx_bytes: bytes) -> dict[date, dict[str, float]]:
+    """Pure-stdlib parser for Bank of England GLC Nominal XLSX ('4. spot curve' sheet)."""
+    ns = {
+        "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "pr": "http://schemas.openxmlformats.org/package/2006/relationships",
+    }
+    target_years = {
+        0.5: "UK 6M Yield (pct)",
+        1.0: "UK 1Y Yield (pct)",
+        2.0: "UK 2Y Yield (pct)",
+        5.0: "UK 5Y Yield (pct)",
+        10.0: "UK 10Y Yield (pct)",
+        20.0: "UK 20Y Yield (pct)",
+        30.0: "UK 30Y Yield (pct)",
+    }
+    out: dict[date, dict[str, float]] = {}
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as xz:
+        wb = ET.fromstring(xz.read("xl/workbook.xml"))
+        rels = ET.fromstring(xz.read("xl/_rels/workbook.xml.rels"))
+        rid_to_target = {
+            rel.attrib["Id"]: rel.attrib["Target"].lstrip("/")
+            for rel in rels.findall("pr:Relationship", ns)
+        }
+        sheet_path = None
+        for sh in wb.findall(".//m:sheet", ns):
+            name = (sh.attrib.get("name") or "").lower()
+            if "spot curve" in name and "short" not in name:
+                rid = sh.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+                if rid and rid in rid_to_target:
+                    tgt = rid_to_target[rid]
+                    sheet_path = tgt if tgt.startswith("xl/") else f"xl/{tgt}"
+                    break
+        if not sheet_path or sheet_path not in xz.namelist():
+            return out
+
+        sst: list[str] = []
+        if "xl/sharedStrings.xml" in xz.namelist():
+            sst_root = ET.fromstring(xz.read("xl/sharedStrings.xml"))
+            for si in sst_root.findall(".//m:si", ns):
+                sst.append("".join(t.text or "" for t in si.findall(".//m:t", ns)))
+
+        col_to_name: dict[str, str] = {}
+        excel_epoch = date(1899, 12, 30)
+        root = ET.fromstring(xz.read(sheet_path))
+        for row in root.findall(".//m:sheetData/m:row", ns):
+            cells_map: dict[str, str] = {}
+            for c in row.findall("m:c", ns):
+                ref = c.attrib.get("r", "")
+                col_let = "".join(ch for ch in ref if ch.isalpha())
+                t = c.attrib.get("t")
+                v = c.find("m:v", ns)
+                if v is None or v.text is None:
+                    continue
+                cells_map[col_let] = sst[int(v.text)] if t == "s" else v.text
+            if not cells_map:
+                continue
+            first_val = cells_map.get("A", "").strip().lower()
+            if first_val.startswith("years"):
+                for col_let, raw_y in cells_map.items():
+                    if col_let == "A":
+                        continue
+                    fy = safe_float(raw_y)
+                    if fy is not None:
+                        rounded = round(fy, 2)
+                        if rounded in target_years:
+                            col_to_name[col_let] = target_years[rounded]
+                continue
+            if not col_to_name:
+                continue
+            serial = safe_float(cells_map.get("A"))
+            if serial is None or serial < 30000 or serial > 65000:
+                continue
+            dt_val = excel_epoch + timedelta(days=int(round(serial)))
+            row_vals: dict[str, float] = {}
+            for col_let, cname in col_to_name.items():
+                fv = safe_float(cells_map.get(col_let))
+                if fv is not None and -5.0 < fv < 25.0:
+                    row_vals[cname] = fv
+            if row_vals:
+                out[dt_val] = row_vals
+    return out
+
+
+def fetch_boe_uk_yield_curve(target_date: date) -> dict[str, float]:
+    """Official Bank of England UK Gilt Nominal Spot Curve (6M, 1Y, 2Y, 5Y, 10Y, 20Y, 30Y)."""
+    out: dict[str, float] = {}
+    try:
+        zb = http_get_bytes(
+            "https://www.bankofengland.co.uk/-/media/boe/files/statistics/yield-curves/latest-yield-curve-data.zip",
+            timeout=20,
+        )
+        with zipfile.ZipFile(io.BytesIO(zb)) as zf:
+            for name in zf.namelist():
+                if "nominal" in name.lower() and name.lower().endswith(".xlsx"):
+                    parsed = _parse_boe_spot_xlsx(zf.read(name))
+                    valid_dts = sorted(d for d in parsed if d <= target_date)
+                    if valid_dts:
+                        out.update(parsed[valid_dts[-1]])
+                    break
+    except Exception:
+        pass
+
+    # Fallback: CNBC UK2Y/UK5Y/UK10Y/UK30Y quotes
+    if len(out) < 4:
+        try:
+            cnbc_url = (
+                "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
+                "?symbols=UK2Y%7CUK5Y%7CUK10Y%7CUK30Y&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
+            )
+            data = json.loads(http_get_text(cnbc_url, timeout=10))
+            cmap = {
+                "UK2Y": "UK 2Y Yield (pct)",
+                "UK5Y": "UK 5Y Yield (pct)",
+                "UK10Y": "UK 10Y Yield (pct)",
+                "UK30Y": "UK 30Y Yield (pct)",
+            }
+            for q in data.get("FormattedQuoteResult", {}).get("FormattedQuote", []):
+                col = cmap.get(str(q.get("symbol", "")))
+                v = safe_float(q.get("last"))
+                if col and v is not None:
+                    out.setdefault(col, v)
+        except Exception:
+            pass
+    return out
+
+
+def _parse_mof_jgb_csv(txt: str) -> dict[date, dict[str, float]]:
+    """Parse Ministry of Finance Japan JGB daily yield curve CSV."""
+    out: dict[date, dict[str, float]] = {}
+    header_map: dict[str, int] = {}
+    tenor_cols = {
+        "1Y": "JP 1Y Yield (pct)",
+        "2Y": "JP 2Y Yield (pct)",
+        "5Y": "JP 5Y Yield (pct)",
+        "10Y": "JP 10Y Yield (pct)",
+        "30Y": "JP 30Y Yield (pct)",
+    }
+    for row in csv.reader(io.StringIO(txt)):
+        if not row:
+            continue
+        first = row[0].strip()
+        if first == "Date":
+            header_map = {c.strip(): i for i, c in enumerate(row)}
+            continue
+        if not header_map or not re.match(r"^\d{4}/\d{1,2}/\d{1,2}$", first):
+            continue
+        try:
+            dt_val = datetime.strptime(first, "%Y/%m/%d").date()
+        except ValueError:
+            continue
+        rvals: dict[str, float] = {}
+        for k, col in tenor_cols.items():
+            idx = header_map.get(k)
+            if idx is not None and idx < len(row):
+                v = safe_float(row[idx])
+                if v is not None:
+                    rvals[col] = v
+        if rvals:
+            out[dt_val] = rvals
+    return out
+
+
+def fetch_mof_jp_yield_curve(target_date: date) -> dict[str, float]:
+    """Official Ministry of Finance Japan JGB Yield Curve (1Y, 2Y, 5Y, 10Y, 30Y)."""
+    for url in (
+        "https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/jgbcme.csv",
+        "https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/historical/jgbcme_all.csv",
+    ):
+        try:
+            parsed = _parse_mof_jgb_csv(http_get_text(url, timeout=20))
+            valid_dts = sorted(d for d in parsed if d <= target_date)
+            if valid_dts:
+                return parsed[valid_dts[-1]]
+        except Exception:
+            continue
+    return {}
+
+
+def fetch_boc_ca_yield_curve(target_date: date) -> dict[str, float]:
+    """Official Bank of Canada Valet Benchmark Bond Yield Curve (2Y, 5Y, 10Y, 30Y)."""
+    boc_map = {
+        "BD.CDN.2YR.DQ.YLD": "CA 2Y Yield (pct)",
+        "BD.CDN.5YR.DQ.YLD": "CA 5Y Yield (pct)",
+        "BD.CDN.10YR.DQ.YLD": "CA 10Y Yield (pct)",
+        "BD.CDN.LONG.DQ.YLD": "CA 30Y Yield (pct)",
+    }
+    url = (
+        "https://www.bankofcanada.ca/valet/observations/"
+        + ",".join(boc_map.keys())
+        + "/json?recent=10"
+    )
+    data = json.loads(http_get_text(url, timeout=15))
+    out: dict[str, float] = {}
+    for obs in reversed(data.get("observations", [])):
+        dt_s = str(obs.get("d", "")).strip()
+        if not dt_s or dt_s > target_date.isoformat():
+            continue
+        for sid, col in boc_map.items():
+            if col not in out and isinstance(obs.get(sid), dict):
+                v = safe_float(obs[sid].get("v"))
+                if v is not None:
+                    out[col] = v
+        if len(out) == len(boc_map):
+            break
+    return out
 
 
 def fetch_mas_sora(target_date: date) -> dict[str, float]:
@@ -558,8 +945,315 @@ def fetch_fred_history(cols: list[str], target_dates: list[str]) -> dict[str, di
     return history
 
 
+def fetch_yield_curve_history(cols: list[str], target_dates: list[str]) -> dict[str, dict[str, float]]:
+    """Download 20-year historical daily sovereign yield curve data for any missing yield-curve columns."""
+    need = set(cols)
+    history: dict[str, dict[str, float]] = {c: {} for c in cols}
+    parsed_targets: list[tuple[str, date]] = []
+    for ds in target_dates:
+        try:
+            parsed_targets.append((ds, date.fromisoformat(ds[:10])))
+        except ValueError:
+            continue
+    if not parsed_targets:
+        return history
+
+    min_yr = min(d.year for _, d in parsed_targets)
+    max_yr = max(d.year for _, d in parsed_targets)
+    target_set = {ds for ds, _ in parsed_targets}
+
+    def _align_daily_causal(col: str, dt_map: dict[date, float]) -> None:
+        if col not in need or not dt_map:
+            return
+        pts = sorted(dt_map.items())
+        dts_only = [p[0] for p in pts]
+        out_col: dict[str, float] = {}
+        for i_row, (ds, dt_val) in enumerate(parsed_targets):
+            if dt_val in dt_map:
+                out_col[ds] = dt_map[dt_val]
+            elif i_row == 0:
+                idx = bisect.bisect_right(dts_only, dt_val) - 1
+                if idx >= 0:
+                    out_col[ds] = pts[idx][1]
+        history[col] = out_col
+
+    # 1. US Treasury yearly CSVs (3M, 6M, 1Y, 5Y)
+    us_keys = {
+        "US 3M Yield (pct)": "3 Mo",
+        "US 6M Yield (pct)": "6 Mo",
+        "US 1Y Yield (pct)": "1 Yr",
+        "US 5Y Yield (pct)": "5 Yr",
+    }
+    if need & set(us_keys):
+        print("  [YC-HIST] Fetching US Treasury yearly curve CSVs...", flush=True)
+        us_maps: dict[str, dict[date, float]] = {c: {} for c in us_keys if c in need}
+
+        def _fetch_us_yr(yr: int) -> list[tuple[date, dict[str, float]]]:
+            u = (
+                f"https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+                f"daily-treasury-rates.csv/{yr}/all?type=daily_treasury_yield_curve"
+                f"&field_tdr_date_value={yr}&page&_format=csv"
+            )
+            res_rows: list[tuple[date, dict[str, float]]] = []
+            try:
+                txt = http_get_text(u, timeout=20)
+                for row in csv.DictReader(io.StringIO(txt)):
+                    try:
+                        rdt = datetime.strptime(str(row.get("Date", "")).strip(), "%m/%d/%Y").date()
+                    except ValueError:
+                        continue
+                    rv: dict[str, float] = {}
+                    for col, key in us_keys.items():
+                        if col in us_maps:
+                            v = safe_float(row.get(key))
+                            if v is not None:
+                                rv[col] = v
+                    if rv:
+                        res_rows.append((rdt, rv))
+            except Exception as exc:
+                print(f"    [WARN] US Treasury {yr}: {exc}", flush=True)
+            return res_rows
+
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            for yr_rows in ex.map(_fetch_us_yr, range(min_yr, max_yr + 1)):
+                for rdt, rv in yr_rows:
+                    for col, v in rv.items():
+                        us_maps[col][rdt] = v
+        for col, dmap in us_maps.items():
+            _align_daily_causal(col, dmap)
+
+    # 2. ECB Euro Area AAA Spot Curve (single CSV call)
+    ea_map = {
+        "SR_3M": "EA 3M Yield (pct)",
+        "SR_6M": "EA 6M Yield (pct)",
+        "SR_1Y": "EA 1Y Yield (pct)",
+        "SR_2Y": "EA 2Y Yield (pct)",
+        "SR_5Y": "EA 5Y Yield (pct)",
+        "SR_10Y": "EA 10Y Yield (pct)",
+        "SR_30Y": "EA 30Y Yield (pct)",
+    }
+    if need & set(ea_map.values()):
+        print("  [YC-HIST] Fetching ECB Euro Area AAA spot curve (2006-present)...", flush=True)
+        try:
+            url = (
+                "https://data-api.ecb.europa.eu/service/data/YC/"
+                "B.U2.EUR.4F.G_N_A.SV_C_YM.SR_3M+SR_6M+SR_1Y+SR_2Y+SR_5Y+SR_10Y+SR_30Y"
+                "?startPeriod=2006-11-01&detail=dataonly&format=csvdata"
+            )
+            txt = http_get_text(url, timeout=60)
+            ea_maps: dict[str, dict[date, float]] = {c: {} for c in ea_map.values() if c in need}
+            for row in csv.DictReader(io.StringIO(txt)):
+                col = ea_map.get(str(row.get("DATA_TYPE_FM", "")).strip())
+                if not col or col not in ea_maps:
+                    continue
+                tp = str(row.get("TIME_PERIOD", "")).strip()
+                v = safe_float(row.get("OBS_VALUE"))
+                if tp and v is not None:
+                    try:
+                        ea_maps[col][date.fromisoformat(tp[:10])] = v
+                    except ValueError:
+                        pass
+            for col, dmap in ea_maps.items():
+                _align_daily_causal(col, dmap)
+        except Exception as exc:
+            print(f"    [WARN] ECB YC history failed: {exc}", flush=True)
+
+    # 3. UK Bank of England GLC Nominal Spot Curve (historical zip + latest month zip)
+    uk_cols = [
+        "UK 6M Yield (pct)", "UK 1Y Yield (pct)", "UK 2Y Yield (pct)",
+        "UK 5Y Yield (pct)", "UK 10Y Yield (pct)", "UK 20Y Yield (pct)", "UK 30Y Yield (pct)",
+    ]
+    if need & set(uk_cols):
+        print("  [YC-HIST] Fetching Bank of England UK Gilt nominal spot curve archives...", flush=True)
+        uk_maps: dict[str, dict[date, float]] = {c: {} for c in uk_cols if c in need}
+        for zurl in (
+            "https://www.bankofengland.co.uk/-/media/boe/files/statistics/yield-curves/glcnominalddata.zip",
+            "https://www.bankofengland.co.uk/-/media/boe/files/statistics/yield-curves/latest-yield-curve-data.zip",
+        ):
+            try:
+                zb = http_get_bytes(zurl, timeout=60)
+                with zipfile.ZipFile(io.BytesIO(zb)) as zf:
+                    for name in sorted(zf.namelist()):
+                        lname = name.lower()
+                        if not lname.endswith(".xlsx") or "nominal" not in lname:
+                            continue
+                        # Skip pre-2005 historical workbooks for speed
+                        if any(old in lname for old in ("1979", "1985", "1990", "1995", "2000")):
+                            continue
+                        parsed = _parse_boe_spot_xlsx(zf.read(name))
+                        for rdt, rvals in parsed.items():
+                            for col, v in rvals.items():
+                                if col in uk_maps:
+                                    uk_maps[col][rdt] = v
+            except Exception as exc:
+                print(f"    [WARN] BoE zip {zurl}: {exc}", flush=True)
+        for col, dmap in uk_maps.items():
+            _align_daily_causal(col, dmap)
+
+    # 4. Japan MOF JGB Yield Curve (historical + current month CSV)
+    jp_cols = ["JP 1Y Yield (pct)", "JP 2Y Yield (pct)", "JP 5Y Yield (pct)", "JP 10Y Yield (pct)", "JP 30Y Yield (pct)"]
+    if need & set(jp_cols):
+        print("  [YC-HIST] Fetching MOF Japan JGB yield curve (2006-present)...", flush=True)
+        jp_maps: dict[str, dict[date, float]] = {c: {} for c in jp_cols if c in need}
+        for url in (
+            "https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/historical/jgbcme_all.csv",
+            "https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/jgbcme.csv",
+        ):
+            try:
+                parsed = _parse_mof_jgb_csv(http_get_text(url, timeout=45))
+                for rdt, rvals in parsed.items():
+                    if rdt.year < min_yr:
+                        continue
+                    for col, v in rvals.items():
+                        if col in jp_maps:
+                            jp_maps[col][rdt] = v
+            except Exception as exc:
+                print(f"    [WARN] MOF JGB {url}: {exc}", flush=True)
+        for col, dmap in jp_maps.items():
+            _align_daily_causal(col, dmap)
+
+    # 5. China CGB Yield Curve via EastMoney RPTA_WEB_TREASURYYIELD (2Y, 5Y, 30Y)
+    cn_keys = {
+        "China 2Y Yield (pct)": "EMM00588704",
+        "China 5Y Yield (pct)": "EMM00166462",
+        "China 30Y Yield (pct)": "EMM00166469",
+    }
+    if need & set(cn_keys):
+        print("  [YC-HIST] Fetching ChinaBond / EastMoney CGB 2Y/5Y/30Y history...", flush=True)
+        cn_maps: dict[str, dict[date, float]] = {c: {} for c in cn_keys if c in need}
+        page = 1
+        while True:
+            try:
+                url = (
+                    "https://datacenter-web.eastmoney.com/api/data/v1/get?"
+                    "reportName=RPTA_WEB_TREASURYYIELD"
+                    "&columns=SOLAR_DATE,EMM00588704,EMM00166462,EMM00166469"
+                    f"&pageSize=500&pageNumber={page}&sortColumns=SOLAR_DATE&sortTypes=-1"
+                )
+                obj = json.loads(http_get_text(url, timeout=25))
+                res = obj.get("result") or {}
+                rows = res.get("data") or []
+                if not rows:
+                    break
+                stop = False
+                for r in rows:
+                    dt_s = str(r.get("SOLAR_DATE", ""))[:10]
+                    if not dt_s:
+                        continue
+                    try:
+                        rdt = date.fromisoformat(dt_s)
+                    except ValueError:
+                        continue
+                    for col, key in cn_keys.items():
+                        if col in cn_maps:
+                            v = safe_float(r.get(key))
+                            if v is not None and 0.05 < v < 15.0:
+                                cn_maps[col][rdt] = v
+                    if dt_s < "2006-11-01":
+                        stop = True
+                if stop or page >= (res.get("pages") or 1):
+                    break
+                page += 1
+            except Exception as exc:
+                print(f"    [WARN] EastMoney CN page {page}: {exc}", flush=True)
+                break
+        for col, dmap in cn_maps.items():
+            _align_daily_causal(col, dmap)
+
+    # 6. Singapore SGS Yield Curve via data.gov.sg (monthly step-filled) + live MAS latest
+    sg_map = {
+        "Government Securities - 1-Year Treasury Bills Yield": "SG 1Y Yield (pct)",
+        "Government Securities - 2-Year Bond Yield": "SG 2Y Yield (pct)",
+        "Government Securities - 5-Year Bond Yield": "SG 5Y Yield (pct)",
+        "Government Securities - 20-Year Bond Yield": "SG 20Y Yield (pct)",
+    }
+    if need & set(sg_map.values()):
+        print("  [YC-HIST] Fetching Singapore MAS / data.gov.sg SGS 1Y/2Y/5Y/20Y curve...", flush=True)
+        months = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+                  "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
+        sg_monthly: dict[str, dict[str, float]] = {c: {} for c in sg_map.values() if c in need}
+        try:
+            obj = json.loads(
+                http_get_text(
+                    "https://data.gov.sg/api/action/datastore_search?resource_id=d_5fe5a4bb4a1ecc4d8a56a095832e2b24&limit=50",
+                    timeout=25,
+                )
+            )
+            for rec in obj.get("result", {}).get("records", []):
+                col = sg_map.get(str(rec.get("DataSeries", "")))
+                if not col or col not in sg_monthly:
+                    continue
+                for k, v in rec.items():
+                    if len(k) == 7 and k[:4].isdigit() and k[4:] in months:
+                        fv = safe_float(v)
+                        if fv is not None and int(k[:4]) >= 2006:
+                            sg_monthly[col][f"{int(k[:4]):04d}-{months[k[4:]]:02d}"] = fv
+        except Exception as exc:
+            print(f"    [WARN] SG data.gov.sg failed: {exc}", flush=True)
+
+        # Fetch latest daily MAS snapshot to cover the most recent month(s)
+        mas_latest: dict[str, float] = {}
+        try:
+            mas_latest = fetch_mas_sg_10y(max(d for _, d in parsed_targets))
+        except Exception:
+            pass
+
+        for col, ym_map in sg_monthly.items():
+            out_col: dict[str, float] = {}
+            last_v: float | None = None
+            sorted_yms = sorted(ym_map.keys())
+            for ds, _ in parsed_targets:
+                ym = ds[:7]
+                if ym in ym_map:
+                    last_v = ym_map[ym]
+                elif last_v is None:
+                    prev_yms = [y for y in sorted_yms if y <= ym]
+                    if prev_yms:
+                        last_v = ym_map[prev_yms[-1]]
+                elif col in mas_latest and sorted_yms and ym > sorted_yms[-1]:
+                    last_v = mas_latest[col]
+                if last_v is not None and ds in target_set:
+                    out_col[ds] = last_v
+            history[col] = out_col
+
+    # 7. Canada Bank of Canada Valet API (2Y, 5Y, 10Y, 30Y)
+    ca_map = {
+        "BD.CDN.2YR.DQ.YLD": "CA 2Y Yield (pct)",
+        "BD.CDN.5YR.DQ.YLD": "CA 5Y Yield (pct)",
+        "BD.CDN.10YR.DQ.YLD": "CA 10Y Yield (pct)",
+        "BD.CDN.LONG.DQ.YLD": "CA 30Y Yield (pct)",
+    }
+    if need & set(ca_map.values()):
+        print("  [YC-HIST] Fetching Bank of Canada GoC 2Y/5Y/10Y/30Y yield curve...", flush=True)
+        try:
+            url = (
+                "https://www.bankofcanada.ca/valet/observations/"
+                + ",".join(ca_map.keys())
+                + "/json?start_date=2006-11-01"
+            )
+            obj = json.loads(http_get_text(url, timeout=45))
+            ca_maps: dict[str, dict[date, float]] = {c: {} for c in ca_map.values() if c in need}
+            for obs in obj.get("observations", []):
+                dt_s = str(obs.get("d", "")).strip()
+                try:
+                    rdt = date.fromisoformat(dt_s)
+                except ValueError:
+                    continue
+                for sid, col in ca_map.items():
+                    if col in ca_maps and isinstance(obs.get(sid), dict):
+                        v = safe_float(obs[sid].get("v"))
+                        if v is not None:
+                            ca_maps[col][rdt] = v
+            for col, dmap in ca_maps.items():
+                _align_daily_causal(col, dmap)
+        except Exception as exc:
+            print(f"    [WARN] BoC YC history failed: {exc}", flush=True)
+
+    return history
+
+
 def fetch_all_market_data(target_date: date) -> tuple[dict[str, float], list[str], str]:
-    """Fetch strict settled closes on or before target_date for all 63 financial & US macro series."""
+    """Fetch strict settled closes on or before target_date for all financial, yield-curve & US macro series."""
     values: dict[str, float] = {}
     warnings: list[str] = []
     fed_note = ""
@@ -570,16 +1264,20 @@ def fetch_all_market_data(target_date: date) -> tuple[dict[str, float], list[str
         if col in yf_vals:
             values[col] = yf_vals[col]
 
-    # 2. Official rate APIs in parallel
+    # 2. Official rate & multi-country sovereign yield curve APIs in parallel
     tasks = {
         "US_Treasury": lambda: fetch_us_treasury(target_date),
         "NYFed_EFFR": lambda: fetch_nyfed_effr(target_date),
         "ECB_DFR": lambda: fetch_ecb_dfr(target_date),
+        "ECB_YC": lambda: fetch_ecb_yield_curve(target_date),
+        "BOE_UK_YC": lambda: fetch_boe_uk_yield_curve(target_date),
+        "MOF_JP_YC": lambda: fetch_mof_jp_yield_curve(target_date),
+        "BOC_CA_YC": lambda: fetch_boc_ca_yield_curve(target_date),
         "BIS_BOJ": lambda: fetch_bis_boj(target_date),
         "HKMA": lambda: fetch_hkma_rates(target_date),
         "China_LPR": fetch_china_lpr,
-        "China_10Y": lambda: fetch_china_10y(target_date),
-        "MAS_SG10Y": lambda: fetch_mas_sg_10y(target_date),
+        "China_YC": lambda: fetch_china_10y(target_date),
+        "MAS_SG_YC": lambda: fetch_mas_sg_10y(target_date),
         "MAS_SORA": lambda: fetch_mas_sora(target_date),
     }
     with ThreadPoolExecutor(max_workers=len(tasks)) as ex:
@@ -841,10 +1539,11 @@ def ensure_sheet_columns_backfilled(
     tail_rows: list[list[str]],
     dry_run: bool,
 ) -> tuple[list[str], list[list[str]]]:
-    """If configured Yahoo Finance or FRED columns are missing from Sheet1, backfill their full history in-place."""
+    """If configured Yahoo Finance, FRED, or yield-curve columns are missing from Sheet1, backfill their full history in-place."""
     missing_yf = [c for c in YF_TICKER_MAP if c not in headers]
+    missing_yc = [c for c in YIELD_CURVE_NEW_COLS if c not in headers]
     missing_fred = [c for c in FRED_SERIES_MAP if c not in headers]
-    missing = missing_yf + missing_fred
+    missing = missing_yf + missing_yc + missing_fred
     if not missing:
         return headers, tail_rows
 
@@ -898,6 +1597,9 @@ def ensure_sheet_columns_backfilled(
     if missing_yf:
         print(f"  [MIGRATE] Downloading full Yahoo Finance history for {missing_yf} ({min_dt} .. {max_dt})...", flush=True)
         hist.update(fetch_yfinance_history(missing_yf, min_dt.isoformat(), max_dt.isoformat()))
+    if missing_yc:
+        print(f"  [MIGRATE] Downloading full 20-year sovereign yield curve history for {len(missing_yc)} series...", flush=True)
+        hist.update(fetch_yield_curve_history(missing_yc, valid_dates))
     if missing_fred:
         print(f"  [MIGRATE] Downloading full FRED macro history for {len(missing_fred)} US series...", flush=True)
         hist.update(fetch_fred_history(missing_fred, valid_dates))
@@ -973,8 +1675,9 @@ def backfill_local_raw_csv(raw_csv: Path) -> None:
     orig_headers = all_rows[0]
     data_rows = all_rows[1:]
     missing_yf = [c for c in YF_TICKER_MAP if c not in orig_headers]
+    missing_yc = [c for c in YIELD_CURVE_NEW_COLS if c not in orig_headers]
     missing_fred = [c for c in FRED_SERIES_MAP if c not in orig_headers]
-    missing = missing_yf + missing_fred
+    missing = missing_yf + missing_yc + missing_fred
     if not missing:
         print(f"[Agent 1] Local CSV {raw_csv.name} already has all {len(orig_headers)} columns.")
         return
@@ -988,6 +1691,8 @@ def backfill_local_raw_csv(raw_csv: Path) -> None:
     hist: dict[str, dict[str, float]] = {}
     if missing_yf:
         hist.update(fetch_yfinance_history(missing_yf, min_dt.isoformat(), max_dt.isoformat()))
+    if missing_yc:
+        hist.update(fetch_yield_curve_history(missing_yc, valid_dates))
     if missing_fred:
         hist.update(fetch_fred_history(missing_fred, valid_dates))
     for c in missing:
