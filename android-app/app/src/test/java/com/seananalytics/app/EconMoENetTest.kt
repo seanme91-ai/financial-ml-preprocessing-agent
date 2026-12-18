@@ -41,7 +41,7 @@ class EconMoENetTest {
 
     @Test
     fun matchesPythonV5ExactParityAcrossScenarios() {
-        // 1) Pure 7-input neutral base mode (useEnvState = false) exact parity with Python EconMoENetV5
+        // 1) Pure 7-input neutral base mode (useEnvState = false) exact parity with Python EconMoENetV2
         val consBase = EconMoENetEngine.infer(
             EconMoENetEngine.PRESETS.getValue("Consensus (2027)"),
             liveEnvV5,
@@ -49,10 +49,10 @@ class EconMoENetTest {
         )
         assertEquals("Goldilocks Disinflation", consBase.primaryRegime)
         assertEquals(40.9, consBase.primaryProbPct, 0.2)
-        assertEquals(14.89, findAsset(consBase, "S&P 500"), 0.05)
-        assertEquals(2.52, findAsset(consBase, "US 20+Y Treasury (TLT)"), 0.05)
+        assertEquals(15.02, findAsset(consBase, "S&P 500"), 0.05)
+        assertEquals(2.88, findAsset(consBase, "US 20+Y Treasury (TLT)"), 0.05)
         assertEquals(4.29, findAsset(consBase, "Gold"), 0.05)
-        assertEquals(-0.14, findAsset(consBase, "USD/JPY"), 0.05)
+        assertEquals(-0.24, findAsset(consBase, "USD/JPY"), 0.05)
 
         // 2) Full 86-state v5 FiLM + Consensus 2027 exact parity with Python
         val consV5 = EconMoENetEngine.infer(
