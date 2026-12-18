@@ -11,6 +11,10 @@ enum class RegimeAssetFilter(val label: String) {
     FX("FX")
 }
 
+/**
+ * 7 Pure US Expected 1-Year Macroeconomic Flow Inputs for EconMoE-Net v5
+ * (US-ECB & US-BOJ spreads removed from input layer; international rates absorbed via observable 7-country curves in s_t).
+ */
 data class MacroRegimeInputs(
     val gM: Double = 4.8,
     val gY: Double = 2.5,
@@ -18,23 +22,22 @@ data class MacroRegimeInputs(
     val dTradeGdp: Double = -0.15,
     val dPiCpi: Double = -0.75,
     val dRReal: Double = -0.15,
-    val dCapexGdp: Double = 0.35,
-    val dUsEcbRate: Double = 0.50,
-    val dUsBojRate: Double = 0.25
+    val dCapexGdp: Double = 0.35
 ) {
     val gMMinusGY: Double get() = gM - gY
 
     fun toDoubleArray(): DoubleArray = doubleArrayOf(
-        gM, gY, dFiscalGdp, dTradeGdp, dPiCpi, dRReal, dCapexGdp, dUsEcbRate, dUsBojRate
+        gM, gY, dFiscalGdp, dTradeGdp, dPiCpi, dRReal, dCapexGdp
     )
 }
 
 /**
- * Observable Environment States strictly known TODAY at start date t (zero future foresight).
- * Used by EconMoE-Net v4's 49-State Macro + Physical Commodity FiLM HyperNetwork & Stage-1 Taylor-Curve Auto.
+ * 86 Observable Environment States strictly known TODAY at start date t (zero future foresight).
+ * Used by EconMoE-Net v5's Multi-Block Macro + Global Sovereign Curve + Commodity FiLM HyperNetwork
+ * and Stage-1 Financial Accelerator Auto Forecaster.
  */
 data class EnvStateInputs(
-    // Block A: v3 Core Macro & Rates (13)
+    // Block A: Core Macro & Rates (13)
     val y10yLevel: Double = 3.50,
     val rRealLevel: Double = 1.25,
     val curve10y2y: Double = 0.75,
@@ -87,7 +90,52 @@ data class EnvStateInputs(
     val z252BrentWti: Double = 0.0,
     val z252SoyCrush: Double = 0.0,
     val z252SoyCorn: Double = 0.0,
-    val z252OilMeal: Double = 0.0
+    val z252OilMeal: Double = 0.0,
+    // Block E1: BIS Broad REER PPP Deviations (% vs 10Y causal mean, +1m lagged, 4)
+    val reerDevUs: Double = 0.0,
+    val reerDevEa: Double = 0.0,
+    val reerDevJp: Double = 0.0,
+    val reerDevSg: Double = 0.0,
+    // Block E2: Domar Debt Sustainability & Term-Premium Saturation (3)
+    val gNomTrail: Double = 4.50,
+    val curve10y3m: Double = 1.00,
+    val curve30y10y: Double = 0.45,
+    // Block E4: Slow-Moving Equity Valuation Anchor (1)
+    val z10ySpxGdp: Double = 0.0,
+    // Block E5: China Credit Impulse (BIS 2Q-lagged) & China Sovereign Curve (2)
+    val cnCreditImpulse: Double = 0.0,
+    val cnCurve10y2y: Double = 0.55,
+    // Block E6: Financial Accelerator (Chicago Fed Weekly NFCI, 2)
+    val nfciLevel: Double = -0.25,
+    val nfciCredit: Double = -0.15,
+    // Block E7A: Commodity 10Y Real Marginal Cost Curves (15)
+    val z10yRealGold: Double = 0.0,
+    val z10yRealSilver: Double = 0.0,
+    val z10yRealCopper: Double = 0.0,
+    val z10yRealWti: Double = 0.0,
+    val z10yRealBrent: Double = 0.0,
+    val z10yRealRbob: Double = 0.0,
+    val z10yRealUlsd: Double = 0.0,
+    val z10yRealNatgas: Double = 0.0,
+    val z10yRealCorn: Double = 0.0,
+    val z10yRealWheat: Double = 0.0,
+    val z10yRealSoybeans: Double = 0.0,
+    val z10yRealSoyoil: Double = 0.0,
+    val z10yRealSoymeal: Double = 0.0,
+    val z10yRealCoffee: Double = 0.0,
+    val z10yRealSugar: Double = 0.0,
+    // Block E7B: Producer-Currency Cost Pass-Through (% log dev vs 3Y causal mean, 3)
+    val fxDevUsdbrl: Double = 0.0,
+    val fxDevUsdclp: Double = 0.0,
+    val fxDevUsdaud: Double = 0.0,
+    // Block E8: International 7-Country Sovereign Yield Curves & 2Y Carry (7)
+    val eaCurve10y2y: Double = 0.75,
+    val ukCurve10y2y: Double = 0.65,
+    val jpCurve10y2y: Double = 0.55,
+    val sgCurve10y2y: Double = 0.70,
+    val spread2yUsEa: Double = 0.80,
+    val spread2yUsJp: Double = 1.60,
+    val spread2yUsSg: Double = 0.40
 ) {
     companion object {
         val NEUTRAL = EnvStateInputs()
@@ -104,7 +152,13 @@ data class FilmTelemetry(
     val tradePulse: Double = 0.0,
     val avgEnergyInvDev: Double = 0.0,
     val avgAgriStuDev: Double = 0.0,
-    val avgCommRoll: Double = 0.0
+    val avgCommRoll: Double = 0.0,
+    val asTightness: Double = 1.0,
+    val domarGate: Double = 1.0,
+    val tpSteep: Double = 0.0,
+    val valStretch: Double = 0.0,
+    val cnImpSig: Double = 0.0,
+    val pppDxySig: Double = 0.0
 )
 
 data class RegimeProbabilityItem(

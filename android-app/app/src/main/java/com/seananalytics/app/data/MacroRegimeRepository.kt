@@ -179,9 +179,7 @@ class MacroRegimeRepository(private val context: Context) {
             dTradeGdp = o.optDouble("d_Trade_GDP", fallback.dTradeGdp),
             dPiCpi = o.optDouble("d_pi_CPI", fallback.dPiCpi),
             dRReal = o.optDouble("d_r_real", fallback.dRReal),
-            dCapexGdp = o.optDouble("d_CapEx_GDP", fallback.dCapexGdp),
-            dUsEcbRate = o.optDouble("d_US_ECB_Rate", fallback.dUsEcbRate),
-            dUsBojRate = o.optDouble("d_US_BOJ_Rate", fallback.dUsBojRate)
+            dCapexGdp = o.optDouble("d_CapEx_GDP", fallback.dCapexGdp)
         )
     }
 
@@ -236,7 +234,44 @@ class MacroRegimeRepository(private val context: Context) {
             z252BrentWti = o.optDouble("z252_brent_wti", fallback.z252BrentWti),
             z252SoyCrush = o.optDouble("z252_soy_crush", fallback.z252SoyCrush),
             z252SoyCorn = o.optDouble("z252_soy_corn", fallback.z252SoyCorn),
-            z252OilMeal = o.optDouble("z252_oil_meal", fallback.z252OilMeal)
+            z252OilMeal = o.optDouble("z252_oil_meal", fallback.z252OilMeal),
+            reerDevUs = o.optDouble("reer_dev_us", fallback.reerDevUs),
+            reerDevEa = o.optDouble("reer_dev_ea", fallback.reerDevEa),
+            reerDevJp = o.optDouble("reer_dev_jp", fallback.reerDevJp),
+            reerDevSg = o.optDouble("reer_dev_sg", fallback.reerDevSg),
+            gNomTrail = o.optDouble("g_nom_trail", fallback.gNomTrail),
+            curve10y3m = o.optDouble("curve_10y_3m", fallback.curve10y3m),
+            curve30y10y = o.optDouble("curve_30y_10y", fallback.curve30y10y),
+            z10ySpxGdp = o.optDouble("z10y_spx_gdp", fallback.z10ySpxGdp),
+            cnCreditImpulse = o.optDouble("cn_credit_impulse", fallback.cnCreditImpulse),
+            cnCurve10y2y = o.optDouble("cn_curve_10y_2y", fallback.cnCurve10y2y),
+            nfciLevel = o.optDouble("nfci_level", fallback.nfciLevel),
+            nfciCredit = o.optDouble("nfci_credit", fallback.nfciCredit),
+            z10yRealGold = o.optDouble("z10y_real_gold", fallback.z10yRealGold),
+            z10yRealSilver = o.optDouble("z10y_real_silver", fallback.z10yRealSilver),
+            z10yRealCopper = o.optDouble("z10y_real_copper", fallback.z10yRealCopper),
+            z10yRealWti = o.optDouble("z10y_real_wti", fallback.z10yRealWti),
+            z10yRealBrent = o.optDouble("z10y_real_brent", fallback.z10yRealBrent),
+            z10yRealRbob = o.optDouble("z10y_real_rbob", fallback.z10yRealRbob),
+            z10yRealUlsd = o.optDouble("z10y_real_ulsd", fallback.z10yRealUlsd),
+            z10yRealNatgas = o.optDouble("z10y_real_natgas", fallback.z10yRealNatgas),
+            z10yRealCorn = o.optDouble("z10y_real_corn", fallback.z10yRealCorn),
+            z10yRealWheat = o.optDouble("z10y_real_wheat", fallback.z10yRealWheat),
+            z10yRealSoybeans = o.optDouble("z10y_real_soybeans", fallback.z10yRealSoybeans),
+            z10yRealSoyoil = o.optDouble("z10y_real_soyoil", fallback.z10yRealSoyoil),
+            z10yRealSoymeal = o.optDouble("z10y_real_soymeal", fallback.z10yRealSoymeal),
+            z10yRealCoffee = o.optDouble("z10y_real_coffee", fallback.z10yRealCoffee),
+            z10yRealSugar = o.optDouble("z10y_real_sugar", fallback.z10yRealSugar),
+            fxDevUsdbrl = o.optDouble("fx_dev_usdbrl", fallback.fxDevUsdbrl),
+            fxDevUsdclp = o.optDouble("fx_dev_usdclp", fallback.fxDevUsdclp),
+            fxDevUsdaud = o.optDouble("fx_dev_usdaud", fallback.fxDevUsdaud),
+            eaCurve10y2y = o.optDouble("ea_curve_10y_2y", fallback.eaCurve10y2y),
+            ukCurve10y2y = o.optDouble("uk_curve_10y_2y", fallback.ukCurve10y2y),
+            jpCurve10y2y = o.optDouble("jp_curve_10y_2y", fallback.jpCurve10y2y),
+            sgCurve10y2y = o.optDouble("sg_curve_10y_2y", fallback.sgCurve10y2y),
+            spread2yUsEa = o.optDouble("spread_2y_us_ea", fallback.spread2yUsEa),
+            spread2yUsJp = o.optDouble("spread_2y_us_jp", fallback.spread2yUsJp),
+            spread2yUsSg = o.optDouble("spread_2y_us_sg", fallback.spread2yUsSg)
         )
     }
 

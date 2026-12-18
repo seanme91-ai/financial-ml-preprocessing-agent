@@ -30,7 +30,7 @@ on:
         default: false
         type: boolean
       skip_macro_regime:
-        description: "Skip Agent 7 EconMoE-Net v4 Macro Regime Network"
+        description: "Skip Agent 7 EconMoE-Net v5 Macro Regime Network"
         required: false
         default: false
         type: boolean
@@ -125,7 +125,7 @@ jobs:
             python macro_pca_regression.py --skip-fetch --skip-upload
           fi
 
-      - name: "Agent 7: Run EconMoE-Net v4 (34 Assets, Macro + Commodity FiLM, 7 tabs + 8 charts)"
+      - name: "Agent 7: Run EconMoE-Net v5 (7-In, 86-State Macro + Curve + Commodity FiLM, 7 tabs + 8 charts)"
         if: ${{ inputs.skip_macro_regime != true }}
         env:
           APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}

@@ -125,8 +125,8 @@ fun MacroRegimeScreen(
                         color = TextPrimary
                     )
                     val subtitle = state.dataset?.let { ds ->
-                        "${ds.sourceLabel} • As of ${ds.latestDate} • EconMoE v4 (34 Assets, 0 Trained)"
-                    } ?: "EconMoE-Net v4 • 34-Asset Macro + Commodity FiLM Net"
+                        "${ds.sourceLabel} • As of ${ds.latestDate} • EconMoE v5 (7 Inputs, 86 States)"
+                    } ?: "EconMoE-Net v5 • 7-Input, 86-State Macro + Curve + Commodity FiLM"
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
@@ -156,7 +156,7 @@ fun MacroRegimeScreen(
                     CircularProgressIndicator(color = ElectricBlue)
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Loading Agent 7 EconMoE-Net v4...",
+                        text = "Loading Agent 7 EconMoE-Net v5...",
                         color = TextSecondary,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -260,11 +260,11 @@ private fun LiveRegimeOverviewCard(
     taylorInf: MacroRegimeInferenceResult?
 ) {
     val fullRow = ds.benchmarks.firstOrNull {
-        it.suite.contains("Full Sample") && (it.model.contains("v4 (Macro+Commodity") || it.model.contains("v3 (Orthogonal"))
+        it.suite.contains("Full Sample") && (it.model.contains("v5 (7-In") || it.model.contains("v4 (Macro+Commodity") || it.model.contains("v3 (Orthogonal"))
     }
     val annualRow = ds.benchmarks.firstOrNull { it.suite.contains("Independent Annual") }
     val causalEnvRow = ds.benchmarks.firstOrNull {
-        it.suite.contains("Strictly Causal Forward") && (it.model.contains("v4 49-State FiLM ONLY") || it.model.contains("Env-State FiLM ONLY"))
+        it.suite.contains("Strictly Causal Forward") && (it.model.contains("v5 86-State FiLM ONLY") || it.model.contains("v4 49-State FiLM ONLY") || it.model.contains("Env-State FiLM ONLY"))
     }
 
     Card(
@@ -281,13 +281,13 @@ private fun LiveRegimeOverviewCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "EconMoE-Net v4 (Agent 7)",
+                        text = "EconMoE-Net v5 (Agent 7)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
                     Text(
-                        text = "34-Asset Macro + Commodity FiLM Net • 9 Inputs + 49 States",
+                        text = "34-Asset Macro + Sovereign Curve + Commodity FiLM • 7 Inputs + 86 States",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
@@ -320,9 +320,9 @@ private fun LiveRegimeOverviewCard(
                         modifier = Modifier.weight(1f)
                     )
                     MiniMetricTile(
-                        title = "Taylor-Curve Auto (Causal)",
+                        title = "FinAccel Auto (Causal)",
                         value = taylorInf.primaryRegime,
-                        sub = "${fmt1(taylorInf.primaryProbPct)}% • Zero-foresight",
+                        sub = "${fmt1(taylorInf.primaryProbPct)}% • NFCI + 10Y-3M",
                         accent = PurpleAccent,
                         modifier = Modifier.weight(1f)
                     )
@@ -336,23 +336,23 @@ private fun LiveRegimeOverviewCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CompactKpiTile(
-                        label = "Oracle v4 (34)",
+                        label = "Oracle v5 (34)",
                         value = "${fmt1(fullRow.hitRatePct)}%",
-                        sub = "L/S ${fmtSigned(fullRow.lsSpreadPct, 1)}%",
+                        sub = "r ${fmtSigned(fullRow.pearsonR, 2)} • L/S ${fmtSigned(fullRow.lsSpreadPct, 1)}%",
                         color = EmeraldUp,
                         modifier = Modifier.weight(1f)
                     )
                     CompactKpiTile(
-                        label = "19Y Indep Win",
-                        value = "${fmt0(annualRow?.lsWinPct ?: 100.0)}%",
-                        sub = "IC ${fmtSigned(annualRow?.rankIc ?: fullRow.rankIc, 2)}",
+                        label = "19Y Indep",
+                        value = "${fmt1(annualRow?.hitRatePct ?: fullRow.hitRatePct)}%",
+                        sub = "r ${fmtSigned(annualRow?.pearsonR ?: fullRow.pearsonR, 2)} • Win ${fmt0(annualRow?.lsWinPct ?: 89.5)}%",
                         color = ElectricBlue,
                         modifier = Modifier.weight(1f)
                     )
                     CompactKpiTile(
                         label = "Causal Env Only",
-                        value = "${fmtSigned(causalEnvRow?.lsSpreadPct ?: 13.8, 1)}%",
-                        sub = "Win ${fmt0(causalEnvRow?.lsWinPct ?: 86.0)}%",
+                        value = "${fmtSigned(causalEnvRow?.lsSpreadPct ?: 12.7, 1)}%",
+                        sub = "r ${fmtSigned(causalEnvRow?.pearsonR ?: 0.21, 2)} • Win ${fmt0(causalEnvRow?.lsWinPct ?: 75.0)}%",
                         color = AmberAccent,
                         modifier = Modifier.weight(1f)
                     )
@@ -363,7 +363,7 @@ private fun LiveRegimeOverviewCard(
 }
 
 // =============================================================================
-// CARD 2: INTERACTIVE MACRO INPUT SIMULATOR (PRESETS + SLIDERS + NUMERIC ENTRY)
+// CARD 2: INTERACTIVE MACRO INPUT SIMULATOR (PRESETS + 7 PURE US MACRO SLIDERS)
 // =============================================================================
 
 @Composable
@@ -379,7 +379,7 @@ private fun InteractiveSimulatorInputCard(
     val presetOrder = remember {
         listOf(
             "Consensus (2027)",
-            "Taylor-Curve Auto",
+            "FinAccel Auto",
             "Live Trailing",
             "Dampened Live",
             "AI CapEx Boom",
@@ -419,7 +419,7 @@ private fun InteractiveSimulatorInputCard(
                     )
                     Column {
                         Text(
-                            text = "Interactive 1Y Macro Simulator",
+                            text = "Interactive 1Y Macro Simulator (7 US Inputs)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary
@@ -427,7 +427,7 @@ private fun InteractiveSimulatorInputCard(
                         Text(
                             text = when (activePresetName) {
                                 "Consensus (2027)" -> "Default: $consensusLabel"
-                                "Taylor-Curve Auto" -> "Zero-training Stage-1 Taylor Rule + Yield Curve causal forecast"
+                                "FinAccel Auto" -> "Zero-training Stage-1 Taylor + 10Y-3M + NFCI Financial Accelerator forecast"
                                 else -> "Active Preset: $activePresetName • Edit sliders or type values"
                             },
                             style = MaterialTheme.typography.labelSmall,
@@ -449,7 +449,7 @@ private fun InteractiveSimulatorInputCard(
                     val selected = activePresetName == preset
                     val chipColor = when (preset) {
                         "Consensus (2027)" -> EmeraldUp
-                        "Taylor-Curve Auto" -> PurpleAccent
+                        "FinAccel Auto" -> PurpleAccent
                         "Live Trailing", "Dampened Live" -> AmberAccent
                         else -> ElectricBlue
                     }
@@ -504,15 +504,13 @@ private fun InteractiveSimulatorInputCard(
                 MacroInputControlRow("CPI Inflation Change Δ(π)", "1Y % pts • − = disinflation", inputs.dPiCpi, -4f, 5f, "pp") { v -> onUpdateInputs { it.copy(dPiCpi = v) } }
                 MacroInputControlRow("10Y TIPS Real Yield Δ(r_real)", "1Y % pts • +1.0 = +100 bps", inputs.dRReal, -2.0f, 2.5f, "pp") { v -> onUpdateInputs { it.copy(dRReal = v) } }
                 MacroInputControlRow("Private CapEx/GDP Δ(I/GDP)", "1Y % pts • + = CapEx boom", inputs.dCapexGdp, -2.0f, 2.0f, "pp") { v -> onUpdateInputs { it.copy(dCapexGdp = v) } }
-                MacroInputControlRow("US−ECB Policy Spread Δ(Fed−ECB)", "1Y % pts • + = Fed tighter", inputs.dUsEcbRate, -3.0f, 3.0f, "pp") { v -> onUpdateInputs { it.copy(dUsEcbRate = v) } }
-                MacroInputControlRow("US−BOJ Policy Spread Δ(Fed−BOJ)", "1Y % pts • + = wider US carry", inputs.dUsBojRate, -3.0f, 3.0f, "pp") { v -> onUpdateInputs { it.copy(dUsBojRate = v) } }
             }
         }
     }
 }
 
 // =============================================================================
-// CARD 3: TODAY'S ENVIRONMENT STATE (s_t) — ORTHOGONAL FiLM CONDITIONING
+// CARD 3: TODAY'S ENVIRONMENT STATE (s_t) — ORTHOGONAL FiLM v5 (86 STATES)
 // =============================================================================
 
 @Composable
@@ -551,16 +549,16 @@ private fun EnvironmentStateCard(
                     )
                     Column {
                         Text(
-                            text = "Environment State (s_t) • FiLM v4 (49 States)",
+                            text = "Environment State (s_t) • FiLM v5 (86 States)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary
                         )
                         Text(
                             text = if (useEnvState) {
-                                "ON: Macro FiLM + MOVE/VIX + EIA/USDA Storage + Curve & Spreads"
+                                "ON: Domar/AS + BIS REER + 7-Country Curves + China Impulse + Commodity Storage/Cost"
                             } else {
-                                "OFF: Pure v2 neutral-environment mode"
+                                "OFF: Pure neutral-environment 7-input base mode"
                             },
                             fontSize = 10.sp,
                             color = TextSecondary
@@ -577,7 +575,7 @@ private fun EnvironmentStateCard(
                 )
             }
 
-            // 4-tile live FiLM Telemetry strip
+            // Strip 1: Core Macro & Domar/AS FiLM Telemetry
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -590,9 +588,9 @@ private fun EnvironmentStateCard(
                     modifier = Modifier.weight(1f)
                 )
                 CompactKpiTile(
-                    label = "Fiscal Dom",
-                    value = fmt2(telemetry.fiscalDom),
-                    sub = "Def ${fmt1(envState.fiscalDefLevel)}%",
+                    label = "Domar / FTPL",
+                    value = "${fmt2(telemetry.domarGate)}x",
+                    sub = "FD ${fmt2(telemetry.fiscalDom)} • g ${fmt1(envState.gNomTrail)}%",
                     color = AmberAccent,
                     modifier = Modifier.weight(1f)
                 )
@@ -604,15 +602,50 @@ private fun EnvironmentStateCard(
                     modifier = Modifier.weight(1f)
                 )
                 CompactKpiTile(
-                    label = "Labor Slack",
-                    value = fmtSigned(telemetry.laborSlack, 2),
+                    label = "AS Tightness",
+                    value = fmt2(telemetry.asTightness),
                     sub = "U ${fmt1(envState.unrate)}%",
                     color = PurpleAccent,
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            // Second 4-tile v4 Macro Stress & Physical Commodity State strip
+            // Strip 2: v5 Global Valuation, REER PPP, China Impulse & NFCI
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactKpiTile(
+                    label = "REER US / JP",
+                    value = "${fmtSigned(envState.reerDevUs, 0)}/${fmtSigned(envState.reerDevJp, 0)}%",
+                    sub = "2Y US-JP ${fmtSigned(envState.spread2yUsJp, 1)}",
+                    color = TealAccent,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactKpiTile(
+                    label = "Buffett Z",
+                    value = "${fmtSigned(envState.z10ySpxGdp, 2)}σ",
+                    sub = "SPX/GDP 10Y",
+                    color = if (envState.z10ySpxGdp <= 0.5) EmeraldUp else CoralDown,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactKpiTile(
+                    label = "CN Impulse",
+                    value = "${fmtSigned(envState.cnCreditImpulse, 1)}pp",
+                    sub = "CN10-2 ${fmtSigned(envState.cnCurve10y2y, 2)}",
+                    color = if (envState.cnCreditImpulse >= 0.0) EmeraldUp else AmberAccent,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactKpiTile(
+                    label = "NFCI / 10-3M",
+                    value = fmtSigned(envState.nfciLevel, 2),
+                    sub = "10-3M ${fmtSigned(envState.curve10y3m, 2)}",
+                    color = if (envState.nfciLevel <= 0.0) EmeraldUp else CoralDown,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Strip 3: Bond Vol & Physical Commodity Storage / Curve
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -665,20 +698,23 @@ private fun EnvironmentStateCard(
             }
 
             if (expanded) {
-                MacroInputControlRow("Starting US 10Y Yield", "Governs bond duration D(y) & BEI", envState.y10yLevel, 0.5f, 8.0f, "%") { v -> onUpdateEnv { it.copy(y10yLevel = v, breakeven10y = v - it.rRealLevel) } }
+                MacroInputControlRow("Starting US 10Y Yield", "Governs bond duration D(y), Domar & BEI", envState.y10yLevel, 0.5f, 8.0f, "%") { v -> onUpdateEnv { it.copy(y10yLevel = v, breakeven10y = v - it.rRealLevel) } }
                 MacroInputControlRow("Starting 10Y Real Yield", "DFII10 level • neutral 1.25%", envState.rRealLevel, -1.5f, 4.0f, "%") { v -> onUpdateEnv { it.copy(rRealLevel = v, breakeven10y = it.y10yLevel - v) } }
+                MacroInputControlRow("Trailing US Nominal GDP Growth", "Domar r_eff − g_nom gate • neutral 4.5%", envState.gNomTrail, -2.0f, 12.0f, "%") { v -> onUpdateEnv { it.copy(gNomTrail = v) } }
                 MacroInputControlRow("Starting Fiscal Deficit (% GDP)", "Fiscal Dominance > 4.5% GDP", envState.fiscalDefLevel, -2.0f, 16.0f, "%") { v -> onUpdateEnv { it.copy(fiscalDefLevel = v) } }
                 MacroInputControlRow("Federal Debt (% GDP)", "FRED GFDEGDQ188S • >95% FTPL", envState.debtToGdp, 55.0f, 160.0f, "%") { v -> onUpdateEnv { it.copy(debtToGdp = v) } }
-                MacroInputControlRow("Unemployment Rate (UNRATE)", "Phillips Curve NAIRU 4.5%", envState.unrate, 3.0f, 12.0f, "%") { v -> onUpdateEnv { it.copy(unrate = v) } }
-                MacroInputControlRow("SPX 21d Realized Vol", "Stress & VRP = VIX − RV21", envState.vol21dSpx, 8.0f, 65.0f, "%") { v -> onUpdateEnv { it.copy(vol21dSpx = v, vrpSpx = it.vixLevel - v) } }
-                MacroInputControlRow("HYG/TLT 252d Z-Score", "− = credit cheap, + = stretched", envState.z252HygTlt, -3.0f, 3.0f, "σ") { v -> onUpdateEnv { it.copy(z252HygTlt = v) } }
+                MacroInputControlRow("Unemployment Rate (UNRATE)", "Phillips Curve & Convex AS Gate (6.0%)", envState.unrate, 3.0f, 12.0f, "%") { v -> onUpdateEnv { it.copy(unrate = v) } }
+                MacroInputControlRow("Buffett Valuation Z (10Y)", "ln(SPX / Nominal GDP) 10Y Z-score", envState.z10ySpxGdp, -3.0f, 3.0f, "σ") { v -> onUpdateEnv { it.copy(z10ySpxGdp = v) } }
+                MacroInputControlRow("BIS US REER Dev vs 10Y", "Rogoff PPP: + = USD rich, − = USD cheap", envState.reerDevUs, -25.0f, 25.0f, "%") { v -> onUpdateEnv { it.copy(reerDevUs = v) } }
+                MacroInputControlRow("BIS Japan REER Dev vs 10Y", "Rogoff PPP: −20% = deeply cheap JPY", envState.reerDevJp, -35.0f, 25.0f, "%") { v -> onUpdateEnv { it.copy(reerDevJp = v) } }
+                MacroInputControlRow("China Credit Impulse (BIS 2Q)", "Biggs-Mayer-Pick 2nd deriv (% GDP)", envState.cnCreditImpulse, -20.0f, 25.0f, "pp") { v -> onUpdateEnv { it.copy(cnCreditImpulse = v) } }
+                MacroInputControlRow("Chicago Fed NFCI", "Financial Accelerator: >0 = tight credit", envState.nfciLevel, -1.0f, 3.0f, "σ") { v -> onUpdateEnv { it.copy(nfciLevel = v) } }
                 MacroInputControlRow("US HY Credit Spread (OAS)", "FRED BAMLH0A0HYM2 • neutral 4.2%", envState.hyOas, 2.5f, 14.0f, "%") { v -> onUpdateEnv { it.copy(hyOas = v) } }
                 MacroInputControlRow("Treasury Bond Vol (^MOVE)", "Rates liquidity stress • neutral 85", envState.moveLevel, 45.0f, 180.0f, "pt") { v -> onUpdateEnv { it.copy(moveLevel = v) } }
                 MacroInputControlRow("CBOE Implied Vol (^VIX)", "Auto-updates VRP = VIX − RV21", envState.vixLevel, 10.0f, 65.0f, "%") { v -> onUpdateEnv { it.copy(vixLevel = v, vrpSpx = v - it.vol21dSpx) } }
                 MacroInputControlRow("EIA Crude Stocks vs 5Y Avg", "Cobweb: + = glut rebound, − = tight", envState.invDevCrude, -25.0f, 25.0f, "%") { v -> onUpdateEnv { it.copy(invDevCrude = v) } }
                 MacroInputControlRow("EIA NatGas Storage vs 5Y Avg", "Cobweb: + = glut rebound, − = tight", envState.invDevNatgas, -35.0f, 35.0f, "%") { v -> onUpdateEnv { it.copy(invDevNatgas = v) } }
                 MacroInputControlRow("USDA Corn STU Dev vs 5Y", "Global grain Stocks-to-Use (% pts)", envState.stuDevCorn, -10.0f, 10.0f, "pp") { v -> onUpdateEnv { it.copy(stuDevCorn = v) } }
-                MacroInputControlRow("3-2-1 Crack Spread 252d Z", "Refinery margin mean-reversion", envState.z252Crack321, -3.0f, 3.0f, "σ") { v -> onUpdateEnv { it.copy(z252Crack321 = v) } }
                 MacroInputControlRow("Soybeans / Corn Ratio 252d Z", "US farmer acreage parity arbitrage", envState.z252SoyCorn, -3.0f, 3.0f, "σ") { v -> onUpdateEnv { it.copy(z252SoyCorn = v) } }
             }
         }
@@ -821,7 +857,7 @@ private fun LiveInferenceOutputCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Network Output ($activePresetName • ${if (inference.useEnvState) "FiLM v4 ON" else "v2 Neutral"})",
+                        text = "Network Output ($activePresetName • ${if (inference.useEnvState) "FiLM v5 ON" else "Base Neutral"})",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )

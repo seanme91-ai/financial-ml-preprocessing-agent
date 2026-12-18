@@ -61,7 +61,7 @@ class MacroRegimeViewModel(application: Application) : AndroidViewModel(applicat
                         val nextEnv = ds.envStateLatest
                         val nextInputs = when {
                             state.dataset == null || state.activePresetName == "Consensus (2027)" -> ds.consensusInputs
-                            state.activePresetName == "Taylor-Curve Auto" -> ds.taylorAutoInputs
+                            state.activePresetName == "FinAccel Auto" || state.activePresetName == "Taylor-Curve Auto" -> ds.taylorAutoInputs
                             state.activePresetName == "Live Trailing" -> ds.liveInputs
                             state.activePresetName == "Dampened Live" -> ds.dampenedInputs
                             else -> state.inputs
@@ -96,7 +96,7 @@ class MacroRegimeViewModel(application: Application) : AndroidViewModel(applicat
             val ds = state.dataset
             val chosen = when (presetName) {
                 "Consensus (2027)" -> ds?.consensusInputs ?: EconMoENetEngine.PRESETS.getValue("Consensus (2027)")
-                "Taylor-Curve Auto" -> ds?.taylorAutoInputs
+                "FinAccel Auto", "Taylor-Curve Auto" -> ds?.taylorAutoInputs
                     ?: EconMoENetEngine.forecastTaylorCurveMacro(state.envState, ds?.liveInputs ?: state.inputs)
                 "Live Trailing" -> ds?.liveInputs ?: state.inputs
                 "Dampened Live" -> ds?.dampenedInputs ?: state.inputs

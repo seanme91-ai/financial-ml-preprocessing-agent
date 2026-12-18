@@ -1,26 +1,38 @@
 """
-EconMoE-Net v4: Zero-Training Multi-Asset Macro + Physical Commodity FiLM Network (Agent 7).
+EconMoE-Net v5: Zero-Training 7-Input, 86-State Multi-Asset Macro + Sovereign Curve + Commodity FiLM Network (Agent 7).
 
 Consumes:
   - Agent 2 (`2. Preprocessed Data`, Sheet ID: DEST_SHEET_ID):
-      * `Preprocessed_Data` (34 major global assets incl. 15 commodities + 17 US FRED macro/env series)
+      * `Preprocessed_Data` (34 major global assets incl. 15 commodities + 17 US FRED macro/env series +
+        7-country sovereign yield curves: US, EA, UK, JP, CA, SG, CN + HK rates)
       * `Cross_Asset_Ratios` (US_Fiscal_Deficit_TTM_Pct_GDP, US_Trade_Balance_Pct_GDP, US_CapEx_Pct_GDP)
       * `ML_Ready_Dataset` (Physical spreads: 3-2-1 Crack, RBOB/ULSD, Soybean Crush, Soyoil/Soymeal, Soybeans/Corn)
-  - Official Free External Feeds (cached under data/macro_regime/v4_cache/, zero API keys):
+  - Official Free External Feeds (cached under data/macro_regime/v4_cache/ & v5_cache/, zero API keys):
       * EIA Weekly Energy Inventories & Crude Trade Flows (Crude, Gasoline, Distillate, NatGas Storage, Exports/Imports)
       * USDA FAS PSD Global Balance Sheets (strictly lagged Stocks-to-Use for Corn, Wheat, Soybeans, Soyoil, Soymeal, Coffee, Sugar)
-      * Yahoo Finance Futures Roll-Yield ETFs (Contango/Backwardation) & Expanded Macro Stress (^VIX, ^VIX3M, ^MOVE, ^DJT, EEM)
+      * Yahoo Finance Futures Roll-Yield ETFs, Macro Stress (^VIX, ^VIX3M, ^MOVE, ^DJT, EEM) & Producer FX (BRL=X, CLP=X, AUDUSD=X)
+      * BIS Monthly Broad Real Effective Exchange Rates (WS_EER, strictly lagged +1 month)
+      * BIS Quarterly Private Non-Financial Credit % GDP (WS_TC, strictly lagged +2 quarters / 6 months -> China Credit Impulse)
+      * Chicago Fed Weekly National Financial Conditions Index (NFCI & Credit subindex)
 
 STRICT ZERO-HISTORICAL-TRAINING GUARANTEE:
-  - Zero parameters in EconMoE-Net v4 are fitted, trained, or tuned on historical market data.
+  - Zero parameters in EconMoE-Net v5 are fitted, trained, or tuned on historical market data.
   - Pure macro-finance & commodity-finance first principles:
-      * 9 expected 1Y macro flows -> 6 structural channels -> 7 canonical regimes -> 34 major global assets
-      * 49 observable Environment States s_t (NOAA weather omitted per 1Y blind ablation):
-          Block A (v3 Macro FiLM): Bond Duration Convexity, Fiscal Dominance/FTPL, Credit/Vol Discount, Phillips Slack
-          Block B (Expanded Macro): Treasury Vol (^MOVE), Equity VRP & VIX Inversion, 10Y Breakeven, Global Freight/Trade
-          Block C (Futures Curve): Expectations Hypothesis of Futures Prices (Contango/Backwardation roll yield)
-          Block D1 (Physical Storage): Kaldor-Ezekiel 12M Cobweb Supply-Response + Stockout Convexity FiLM (EIA + USDA)
-          Block D2 (Physical Spreads): 3-2-1 Crack, RBOB/ULSD, Brent-WTI, Soybean Crush, Soyoil/Soymeal, Soybeans/Corn, Biofuel
+      * 7 pure US expected 1Y macro inputs -> 6 structural channels -> 7 canonical regimes -> 34 major global assets
+      * 86 observable Environment States s_t:
+          Block A (13): Bond Duration Convexity, Fiscal Dominance/FTPL, Credit/Vol Discount, Phillips Slack
+          Block B (8): Treasury Vol (^MOVE), Equity VRP & VIX Inversion, 10Y Breakeven, Global Freight/Trade
+          Block C (10): Futures Curve Expectations Hypothesis (252d Contango/Backwardation roll yield)
+          Block D1 (12): Kaldor-Ezekiel 12M Cobweb Supply-Response + Stockout Convexity FiLM (EIA + USDA)
+          Block D2 (6): Physical Processing, Joint-Product & Acreage Spreads (Crack, RBOB/ULSD, Brent-WTI, Crush, Oil/Meal, Soy/Corn)
+          Block E1 (4): BIS REER PPP Mean Reversion (Rogoff 1996) + Dornbusch Overshooting Damping + Energy ToT
+          Block E2 (3): Domar Debt Sustainability Gate (r_eff - g_nom) + Term-Premium Priced-In Saturation (US 10Y-3M & 30Y-10Y)
+          Block E3 (0*): New Keynesian Convex AS / Okun's Law Output-Gap Gate on Stagflation_Shock (via UNRATE)
+          Block E4 (1): Slow-Moving Fundamental Equity Valuation Anchor (Causal 10Y-Detrended Buffett Indicator: SPX / Nominal GDP)
+          Block E5 (2): China Credit Impulse (Biggs-Mayer-Pick 2009, BIS 2Q-lagged) + China 10Y-2Y Sovereign Curve
+          Block E6 (2): Minsky / Bernanke-Gertler Financial Accelerator for Stage-1 Forecaster (Chicago Fed NFCI & Credit)
+          Block E7 (18): Commodity 10Y Real Marginal Production Cost Floor (15 commodities) + Producer-FX Pass-Through (BRL, CLP, AUD)
+          Block E8 (7): International 7-Country Sovereign Yield Curves (EA/UK/JP/SG/CN 10Y-2Y Slopes + US-EA/JP/SG 2Y Carry & Fwd Gaps)
 
 Outputs:
   - 7 formatted tabs + heatmap color scales + 8 native embedded charts published to:
@@ -250,19 +262,17 @@ def fetch_sheet_tab_to_csv(source_id: str, tab_name: str, out_csv: Path, backend
 
 
 # =============================================================================
-# 2. ECONMOE-NET V2: PURE-THEORY WEIGHTS & ARCHITECTURE (0 TRAINED PARAMS)
+# 2. ECONMOE-NET V5 BASE: PURE-THEORY 7-INPUT WEIGHTS & ARCHITECTURE (0 TRAINED PARAMS)
 # =============================================================================
 
 MACRO_INPUT_NAMES: list[str] = [
-    "g_M",            # 1Y US M2 Money Growth (YoY %)
-    "g_Y",            # 1Y US Real GDP Growth (YoY %)
-    "d_Fiscal_GDP",   # 1Y Fiscal Deficit Impulse Delta((G - T)/GDP, pct pts)
-    "d_Trade_GDP",    # 1Y Trade Balance Change Delta((X - M)/GDP, pct pts)
-    "d_pi_CPI",       # 1Y CPI YoY Inflation Change Delta(pi, pct pts)
-    "d_r_real",       # 1Y 10Y TIPS Real Interest Rate Change Delta(r_real, pct pts)
-    "d_CapEx_GDP",    # 1Y Private Nonres CapEx/GDP Change Delta(I_CapEx/GDP, pct pts)
-    "d_US_ECB_Rate",  # 1Y US-Eurozone Policy Rate Spread Change Delta(FedFunds - ECB, pct pts)
-    "d_US_BOJ_Rate",  # 1Y US-Japan Policy Rate Spread Change Delta(FedFunds - BOJ, pct pts)
+    "g_M",            # 0: 1Y US M2 Money Growth (YoY %)
+    "g_Y",            # 1: 1Y US Real GDP Growth (YoY %)
+    "d_Fiscal_GDP",   # 2: 1Y Fiscal Deficit Impulse Delta((G - T)/GDP, pct pts)
+    "d_Trade_GDP",    # 3: 1Y Trade Balance Change Delta((X - M)/GDP, pct pts)
+    "d_pi_CPI",       # 4: 1Y CPI YoY Inflation Change Delta(pi, pct pts)
+    "d_r_real",       # 5: 1Y 10Y TIPS Real Interest Rate Change Delta(r_real, pct pts)
+    "d_CapEx_GDP",    # 6: 1Y Private Nonres CapEx/GDP Change Delta(I_CapEx/GDP, pct pts)
 ]
 
 MACRO_INPUT_LABELS: dict[str, str] = {
@@ -273,25 +283,22 @@ MACRO_INPUT_LABELS: dict[str, str] = {
     "d_pi_CPI": "1Y CPI Inflation Change Delta(pi, % pts)",
     "d_r_real": "1Y 10Y Real Yield Change Delta(r_real, % pts)",
     "d_CapEx_GDP": "1Y Private CapEx/GDP Change Delta(I_CapEx/GDP, % pts)",
-    "d_US_ECB_Rate": "1Y US-ECB Policy Spread Change Delta(Fed-ECB, % pts)",
-    "d_US_BOJ_Rate": "1Y US-BOJ Policy Spread Change Delta(Fed-BOJ, % pts)",
 }
 
 # Textbook US steady-state priors (NOT empirical sample means!)
-# M2 steady-state growth ~5.5%, Real GDP steady-state ~2.2% (so g_M - g_Y ~ 3.3% / ~2.5-3%),
-# all 1Y first-differences have theoretical steady-state mean = 0.0.
-THEORY_MU_0 = np.array([5.5, 2.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+# M2 steady-state growth ~5.5%, Real GDP steady-state ~2.2%, all 1Y first-differences = 0.0.
+THEORY_MU_0 = np.array([5.5, 2.2, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
 
 # Textbook 1-year macro cycle unit scales (NOT empirical sample stds!)
-THEORY_SIGMA_0 = np.array([4.0, 2.0, 2.0, 0.75, 1.5, 0.75, 0.60, 1.0, 1.0], dtype=np.float64)
+THEORY_SIGMA_0 = np.array([4.0, 2.0, 2.0, 0.75, 1.5, 0.75, 0.60], dtype=np.float64)
 
 CHANNEL_NAMES: list[str] = [
     "Real_Growth_Activity",      # h1: Real GDP + Private CapEx + US import absorption
     "Excess_Liquidity_Impulse",  # h2: Monetary overhang (g_M - g_Y) + real-rate easing
     "Inflation_Pressure",        # h3: CPI acceleration + nominal demand pressure
-    "Policy_Tightening_Shock",   # h4: Real discount-rate & central-bank hawkish squeeze
+    "Policy_Tightening_Shock",   # h4: Real discount-rate & US monetary hawkish squeeze
     "Fiscal_Stimulus_Impulse",   # h5: Fiscal deficit expansion & twin-deficit thrust
-    "USD_Rate_Differential",     # h6: US vs Foreign (ECB/BOJ) policy & real yield carry
+    "USD_Monetary_Carry",        # h6: US real-rate, growth, trade & monetary carry advantage
 ]
 
 REGIME_NAMES: list[str] = [
@@ -346,43 +353,39 @@ class AssetSpecV2:
     unit: str            # "%" for 1Y price return, "bps" for 1Y yield change
     eq_drift: float      # Textbook steady-state 1Y ex-coupon/ex-div price drift
     base_vol_1y: float   # Textbook 1Y volatility
-    # Direct structural skip weights on saturated 9 macro inputs (60% amplitude budget):
-    # [g_M, g_Y, d_Fiscal, d_Trade, d_pi, d_r_real, d_CapEx, d_US_ECB, d_US_BOJ]
-    w_direct: tuple[float, float, float, float, float, float, float, float, float]
+    # Direct structural skip weights on saturated 7 pure US macro inputs (60% amplitude budget):
+    # [g_M, g_Y, d_Fiscal, d_Trade, d_pi, d_r_real, d_CapEx]
+    w_direct: tuple[float, float, float, float, float, float, float]
     # Compact nonlinear regime expert mean offsets across the 7 regimes (40% amplitude budget):
     # [Goldilocks, Growth_Norm, Reflation, Hawkish, Stagflation, Defl_Recession, QE_Rescue]
     regime_alpha: tuple[float, float, float, float, float, float, float]
-    # Compact channel sensitivity weights [h1_Growth, h2_ExcessLiq, h3_Infl, h4_Tight, h5_Fiscal, h6_USDRateDiff]
+    # Compact channel sensitivity weights [h1_Growth, h2_ExcessLiq, h3_Infl, h4_Tight, h5_Fiscal, h6_USDCarry]
     channel_beta: tuple[float, float, float, float, float, float]
 
 
-# All weights strictly constructed from economic & financial theory BEFORE running v2 backtests.
-# Clean 60/40 amplitude budget avoids v1 double-counting while encoding Growth Normalization,
-# Stock-Bond Correlation Flip, Dollar Smile, Fixed-Income Duration, Fisher Eq, and UIP FX carry.
+# All weights strictly constructed from economic & financial theory (0 trained params).
+# Clean 60/40 amplitude budget encoding Growth Normalization, Stock-Bond Correlation Flip,
+# Dollar Smile, Fixed-Income Duration, Fisher Eq, and UIP/Monetary Carry on 7 pure US inputs.
 MAJOR_ASSETS_V2: list[AssetSpecV2] = [
     # --- US EQUITIES ---
     AssetSpecV2(
         name="S&P 500", short_name="S&P 500", asset_class="US Equity", unit="%",
         eq_drift=7.0, base_vol_1y=16.0,
-        # Real GDP (+5.0) & CapEx (+2.5) drive earnings; M2 (+2.0) liquidity; RealRate (-2.5) & Infl (-2.0) discount drag
-        w_direct=(2.0, 5.0, 0.0, -1.0, -2.0, -2.5, 2.5, 0.0, 0.0),
-        # Positive in Growth_Norm (+5.5!) & Goldilocks (+4.5); negative in Hawkish (-5.5), Stagflation (-8.0), Recession (-13.0)
+        w_direct=(2.0, 5.0, 0.0, -1.0, -2.0, -2.5, 2.5),
         regime_alpha=(4.5, 5.5, 3.5, -5.5, -8.0, -13.0, 5.5),
         channel_beta=(3.5, 1.5, -1.0, -2.0, 0.0, 0.0),
     ),
     AssetSpecV2(
         name="Nasdaq Composite", short_name="Nasdaq", asset_class="US Equity", unit="%",
         eq_drift=9.0, base_vol_1y=21.0,
-        # Higher growth beta + longer duration sensitivity to real rates & liquidity
-        w_direct=(3.2, 5.5, 0.0, -1.0, -2.5, -4.5, 3.0, 0.0, 0.0),
+        w_direct=(3.2, 5.5, 0.0, -1.0, -2.5, -4.5, 3.0),
         regime_alpha=(6.5, 5.5, 4.0, -8.0, -10.5, -13.5, 8.0),
         channel_beta=(4.0, 2.5, -1.5, -3.5, 0.0, 0.0),
     ),
     AssetSpecV2(
         name="Dow Jones", short_name="Dow Jones", asset_class="US Equity", unit="%",
         eq_drift=6.0, base_vol_1y=15.0,
-        # Shorter duration industrial/value tilt => stronger resilience in Growth_Norm
-        w_direct=(1.6, 4.8, 0.0, -1.0, -1.5, -1.5, 2.5, 0.0, 0.0),
+        w_direct=(1.6, 4.8, 0.0, -1.0, -1.5, -1.5, 2.5),
         regime_alpha=(3.5, 5.0, 4.0, -4.0, -6.5, -12.0, 4.5),
         channel_beta=(3.2, 1.2, -0.5, -1.5, 0.0, 0.0),
     ),
@@ -390,47 +393,44 @@ MAJOR_ASSETS_V2: list[AssetSpecV2] = [
     AssetSpecV2(
         name="DAX", short_name="DAX (Germany)", asset_class="Intl Equity", unit="%",
         eq_drift=6.5, base_vol_1y=19.0,
-        # Global cyclical exporter; slight drag when Fed hikes faster than ECB
-        w_direct=(2.0, 5.0, 0.0, -1.2, -1.8, -2.2, 3.0, -1.0, 0.0),
+        w_direct=(2.0, 5.0, 0.0, -1.2, -1.8, -2.6, 3.0),
         regime_alpha=(4.5, 5.0, 5.0, -5.5, -8.5, -14.5, 5.5),
         channel_beta=(3.8, 1.5, -0.8, -2.0, 0.0, -0.8),
     ),
     AssetSpecV2(
         name="FTSE 100", short_name="FTSE 100 (UK)", asset_class="Intl Equity", unit="%",
         eq_drift=3.5, base_vol_1y=15.0,
-        # Value + Energy/Mining heavy => mild inflation cushion
-        w_direct=(1.5, 4.0, 0.0, -0.8, 0.4, -1.5, 2.0, -0.5, 0.0),
+        w_direct=(1.5, 4.0, 0.0, -0.8, 0.4, -1.7, 2.0),
         regime_alpha=(3.0, 4.0, 4.5, -3.0, -3.5, -11.5, 4.0),
         channel_beta=(2.8, 1.2, 0.4, -1.2, 0.0, -0.4),
     ),
     AssetSpecV2(
         name="Nikkei 225", short_name="Nikkei 225 (Japan)", asset_class="Intl Equity", unit="%",
         eq_drift=5.0, base_vol_1y=20.0,
-        # Export giant: widening US-BOJ spread weakens JPY & boosts exporter earnings!
-        w_direct=(1.8, 4.8, 0.0, -1.0, -0.5, -0.5, 2.8, 0.0, 2.5),
+        # Export giant: rising US yields weaken JPY & boost exporter earnings (offsetting discount-rate drag)
+        w_direct=(1.8, 4.8, 0.0, -1.0, 0.2, 0.8, 2.8),
         regime_alpha=(4.5, 7.0, 5.0, -2.5, -6.5, -14.5, 4.5),
         channel_beta=(3.5, 1.5, -0.3, -0.5, 0.0, 2.0),
     ),
     AssetSpecV2(
         name="Hang Seng", short_name="Hang Seng (HK)", asset_class="Intl Equity", unit="%",
         eq_drift=3.0, base_vol_1y=22.0,
-        # USD-pegged HKMA directly imports US real-rate & Fed tightening
-        w_direct=(3.0, 4.0, 0.0, -1.0, -1.0, -4.5, 2.0, -1.5, 0.0),
+        # USD-pegged HKMA directly imports US real-rate tightening
+        w_direct=(3.0, 4.0, 0.0, -1.0, -1.0, -5.2, 2.0),
         regime_alpha=(4.5, 2.0, 6.0, -7.5, -8.5, -14.5, 7.0),
         channel_beta=(2.8, 2.5, -0.5, -3.5, 0.0, -1.8),
     ),
     AssetSpecV2(
         name="CSI 300", short_name="CSI 300 (China)", asset_class="Intl Equity", unit="%",
         eq_drift=4.0, base_vol_1y=25.0,
-        w_direct=(2.8, 3.5, 0.0, -1.0, -0.5, -3.0, 1.8, -1.0, 0.0),
+        w_direct=(2.8, 3.5, 0.0, -1.0, -0.5, -3.4, 1.8),
         regime_alpha=(3.5, 2.5, 5.5, -5.5, -6.5, -11.5, 6.5),
         channel_beta=(2.2, 2.2, -0.4, -2.5, 0.0, -1.2),
     ),
     AssetSpecV2(
         name="STI", short_name="STI (Singapore)", asset_class="Intl Equity", unit="%",
         eq_drift=3.0, base_vol_1y=16.0,
-        # ASEAN trade & banking hub: banks benefit modestly from Growth_Norm rates
-        w_direct=(1.8, 4.5, 0.0, -1.2, -0.5, -1.8, 2.2, -0.8, 0.0),
+        w_direct=(1.8, 4.5, 0.0, -1.2, -0.5, -2.1, 2.2),
         regime_alpha=(3.5, 4.0, 4.8, -4.0, -6.0, -12.5, 5.0),
         channel_beta=(2.8, 1.5, -0.3, -1.5, 0.0, -0.6),
     ),
@@ -438,24 +438,21 @@ MAJOR_ASSETS_V2: list[AssetSpecV2] = [
     AssetSpecV2(
         name="US 20+Y Treasury (TLT)", short_name="US 20+Y Treasury (TLT)", asset_class="Fixed Income", unit="%",
         eq_drift=0.0, base_vol_1y=14.0,
-        # Pure Modified Duration Physics (D ~ 16.5 yrs, 1 sigma_real = 0.75% => ~ -12% total move budgeted 60/40)
-        w_direct=(0.0, -1.5, -0.8, 0.6, -2.5, -8.0, -1.0, -0.5, 0.0),
+        w_direct=(0.0, -1.5, -0.8, 0.6, -2.5, -8.0, -1.0),
         regime_alpha=(2.5, -5.5, -3.0, -6.0, -5.5, 7.5, 4.0),
         channel_beta=(-1.5, 0.5, -1.8, -4.0, -0.6, -0.5),
     ),
     AssetSpecV2(
         name="US Agg Bond (AGG)", short_name="US Agg Bond (AGG)", asset_class="Fixed Income", unit="%",
         eq_drift=0.0, base_vol_1y=5.5,
-        # Core IG Duration D ~ 6 yrs (~0.37x TLT)
-        w_direct=(0.0, -0.6, -0.3, 0.2, -1.0, -3.2, -0.4, -0.3, 0.0),
+        w_direct=(0.0, -0.6, -0.3, 0.2, -1.0, -3.2, -0.4),
         regime_alpha=(1.0, -2.2, -1.2, -2.5, -2.2, 2.8, 1.8),
         channel_beta=(-0.5, 0.2, -0.7, -1.6, -0.2, -0.2),
     ),
     AssetSpecV2(
         name="US High Yield (HYG)", short_name="US High Yield (HYG)", asset_class="Fixed Income", unit="%",
         eq_drift=-0.5, base_vol_1y=10.0,
-        # Hybrid: ~4y duration (-r_real) + credit spread beta (+g_Y, +CapEx, crashes in Recession)
-        w_direct=(1.2, 3.0, 0.0, -0.6, -0.8, -2.2, 1.5, 0.0, 0.0),
+        w_direct=(1.2, 3.0, 0.0, -0.6, -0.8, -2.2, 1.5),
         regime_alpha=(2.5, 2.0, 2.2, -3.5, -4.8, -8.5, 4.0),
         channel_beta=(2.2, 1.2, -0.4, -1.8, 0.0, 0.0),
     ),
@@ -463,153 +460,134 @@ MAJOR_ASSETS_V2: list[AssetSpecV2] = [
     AssetSpecV2(
         name="Gold (USD/oz)", short_name="Gold", asset_class="Commodity (Metals)", unit="%",
         eq_drift=4.0, base_vol_1y=15.0,
-        # Zero-coupon real asset: hurt by rising real rates & strong USD carry; boosted by M2, inflation, fiscal
-        w_direct=(2.8, -0.5, 1.5, 0.2, 2.8, -5.2, -0.4, -0.8, 0.0),
+        w_direct=(2.8, -0.5, 1.5, 0.2, 2.8, -5.6, -0.4),
         regime_alpha=(1.5, -4.0, 4.5, -3.0, 5.5, 3.5, 7.5),
         channel_beta=(-0.5, 2.2, 2.2, -3.5, 1.2, -1.0),
     ),
     AssetSpecV2(
         name="Silver (USD/oz)", short_name="Silver", asset_class="Commodity (Metals)", unit="%",
         eq_drift=4.0, base_vol_1y=26.0,
-        # High-beta Gold + Industrial Metal hybrid
-        w_direct=(3.8, 2.0, 1.5, -0.4, 3.5, -6.2, 1.8, -1.0, 0.0),
+        w_direct=(3.8, 2.0, 1.5, -0.4, 3.5, -6.7, 1.8),
         regime_alpha=(2.5, -2.0, 8.5, -5.5, 4.0, -3.5, 10.0),
         channel_beta=(2.0, 3.0, 2.5, -4.2, 1.2, -1.0),
     ),
     AssetSpecV2(
         name="Copper (USD/lb)", short_name="Copper", asset_class="Commodity (Metals)", unit="%",
         eq_drift=2.5, base_vol_1y=24.0,
-        # "Dr. Copper": industrial CapEx, global growth, inflation & liquidity
-        w_direct=(3.0, 6.0, 1.0, -1.5, 3.8, -3.0, 4.5, -1.0, 0.0),
+        w_direct=(3.0, 6.0, 1.0, -1.5, 3.8, -3.4, 4.5),
         regime_alpha=(3.5, 4.5, 9.5, -3.5, 1.5, -15.5, 7.0),
         channel_beta=(5.0, 2.5, 2.5, -2.5, 1.0, -1.2),
     ),
     AssetSpecV2(
         name="WTI Crude (USD/bbl)", short_name="WTI Crude Oil", asset_class="Commodity (Energy)", unit="%",
         eq_drift=1.5, base_vol_1y=32.0,
-        # Global real demand (g_Y, CapEx) + Inflation/Supply shock; plunges in Deflationary Recession
-        w_direct=(2.5, 6.5, 1.0, -1.5, 7.5, -1.5, 3.8, -0.5, 0.0),
+        w_direct=(2.5, 6.5, 1.0, -1.5, 7.5, -1.5, 3.8),
         regime_alpha=(1.5, 5.5, 11.0, 1.5, 10.0, -18.0, 5.0),
         channel_beta=(4.8, 2.0, 5.5, -1.2, 1.0, -0.5),
     ),
     AssetSpecV2(
         name="Brent Crude (USD/bbl)", short_name="Brent Crude", asset_class="Commodity (Energy)", unit="%",
         eq_drift=1.8, base_vol_1y=31.0,
-        # Global seaborne benchmark: slightly tighter global demand & USD elasticity than WTI
-        w_direct=(2.5, 6.5, 1.0, -1.5, 7.5, -1.5, 3.8, -0.8, 0.0),
+        w_direct=(2.5, 6.5, 1.0, -1.5, 7.5, -1.5, 3.8),
         regime_alpha=(1.5, 5.5, 11.5, 1.5, 10.5, -18.0, 5.5),
         channel_beta=(4.8, 2.0, 5.6, -1.2, 1.0, -0.8),
     ),
     AssetSpecV2(
         name="RBOB Gasoline (USD/gal)", short_name="RBOB Gasoline", asset_class="Commodity (Energy)", unit="%",
         eq_drift=1.8, base_vol_1y=33.0,
-        # Refined motor fuel: crude pass-through + consumer real growth mobility
-        w_direct=(2.4, 6.8, 1.0, -1.2, 7.0, -1.5, 3.2, -0.5, 0.0),
+        w_direct=(2.4, 6.8, 1.0, -1.2, 7.0, -1.5, 3.2),
         regime_alpha=(2.0, 6.0, 11.0, 1.0, 8.5, -17.5, 5.0),
         channel_beta=(5.0, 2.0, 5.2, -1.2, 1.0, -0.5),
     ),
     AssetSpecV2(
         name="Heating Oil (USD/gal)", short_name="Heating Oil (ULSD)", asset_class="Commodity (Energy)", unit="%",
         eq_drift=1.8, base_vol_1y=32.0,
-        # Industrial diesel freight + winter distillate: stronger CapEx & industrial beta
-        w_direct=(2.4, 6.5, 1.0, -1.4, 7.2, -1.5, 4.0, -0.6, 0.0),
+        w_direct=(2.4, 6.5, 1.0, -1.4, 7.2, -1.5, 4.0),
         regime_alpha=(1.5, 6.0, 11.5, 1.5, 9.5, -17.5, 5.0),
         channel_beta=(5.0, 1.8, 5.4, -1.2, 1.0, -0.6),
     ),
     AssetSpecV2(
         name="Natural Gas (USD/MMBtu)", short_name="Natural Gas", asset_class="Commodity (Energy)", unit="%",
         eq_drift=0.0, base_vol_1y=45.0,
-        # Regional power/heating fuel: lower macro beta, dominated by EIA working storage & curve
-        w_direct=(1.0, 2.5, 0.5, -0.4, 4.5, -0.8, 1.8, -0.2, 0.0),
+        w_direct=(1.0, 2.5, 0.5, -0.4, 4.5, -0.8, 1.8),
         regime_alpha=(0.0, 2.0, 6.5, 0.0, 7.5, -9.0, 2.5),
         channel_beta=(1.8, 0.8, 3.2, -0.6, 0.5, -0.2),
     ),
     AssetSpecV2(
         name="Corn (USc/bu)", short_name="Corn (Agri)", asset_class="Commodity (Agri)", unit="%",
         eq_drift=1.5, base_vol_1y=25.0,
-        w_direct=(2.2, 2.0, 0.8, -0.4, 5.5, -1.8, 1.2, -0.5, 0.0),
+        w_direct=(2.2, 2.0, 0.8, -0.4, 5.5, -1.8, 1.2),
         regime_alpha=(0.5, 1.5, 7.5, -0.5, 7.5, -8.0, 4.5),
         channel_beta=(1.5, 1.8, 4.0, -1.2, 0.8, -0.5),
     ),
     AssetSpecV2(
         name="Wheat (USc/bu)", short_name="Wheat", asset_class="Commodity (Agri)", unit="%",
         eq_drift=1.5, base_vol_1y=28.0,
-        # Staple food grain: inflation hedge & USD inverse, low cyclical growth beta
-        w_direct=(2.0, 1.5, 0.8, -0.5, 5.8, -1.5, 0.8, -0.8, 0.0),
+        w_direct=(2.0, 1.5, 0.8, -0.5, 5.8, -1.5, 0.8),
         regime_alpha=(0.0, 1.0, 7.5, -0.5, 8.0, -7.5, 4.5),
         channel_beta=(1.2, 1.8, 4.2, -1.0, 0.8, -0.8),
     ),
     AssetSpecV2(
         name="Soybeans (USc/bu)", short_name="Soybeans", asset_class="Commodity (Agri)", unit="%",
         eq_drift=1.8, base_vol_1y=24.0,
-        # Oilseed crush feedstock + global/China protein import demand
-        w_direct=(2.2, 3.2, 0.8, -0.8, 5.2, -1.8, 1.8, -0.9, 0.0),
+        w_direct=(2.2, 3.2, 0.8, -0.8, 5.2, -1.8, 1.8),
         regime_alpha=(1.0, 2.5, 8.0, -1.0, 6.5, -9.5, 5.0),
         channel_beta=(2.5, 1.8, 3.8, -1.2, 0.8, -0.9),
     ),
     AssetSpecV2(
         name="Soybean Oil (USc/lb)", short_name="Soybean Oil", asset_class="Commodity (Agri)", unit="%",
         eq_drift=1.8, base_vol_1y=28.0,
-        # Hybrid edible oil + renewable diesel feedstock: higher energy/inflation beta
-        w_direct=(2.4, 4.0, 0.8, -0.9, 6.2, -1.8, 2.4, -0.8, 0.0),
+        w_direct=(2.4, 4.0, 0.8, -0.9, 6.2, -1.8, 2.4),
         regime_alpha=(1.0, 3.5, 9.5, -0.5, 8.0, -12.0, 5.5),
         channel_beta=(3.2, 2.0, 4.6, -1.2, 0.8, -0.8),
     ),
     AssetSpecV2(
         name="Soybean Meal (USD/st)", short_name="Soybean Meal", asset_class="Commodity (Agri)", unit="%",
         eq_drift=1.8, base_vol_1y=27.0,
-        # Joint-product livestock protein feed: lower energy beta than Soyoil
-        w_direct=(2.0, 2.6, 0.7, -0.7, 4.5, -1.6, 1.4, -0.8, 0.0),
+        w_direct=(2.0, 2.6, 0.7, -0.7, 4.5, -1.6, 1.4),
         regime_alpha=(1.0, 2.0, 7.0, -1.0, 5.5, -8.5, 4.5),
         channel_beta=(2.0, 1.6, 3.2, -1.1, 0.7, -0.8),
     ),
     AssetSpecV2(
         name="Coffee (USc/lb)", short_name="Coffee", asset_class="Commodity (Softs)", unit="%",
         eq_drift=1.5, base_vol_1y=31.0,
-        # Tropical soft commodity: EM/BRL FX transmission, global liquidity & discretionary demand
-        w_direct=(2.6, 2.8, 0.8, -0.8, 4.8, -2.0, 1.2, -1.0, 0.0),
+        w_direct=(2.6, 2.8, 0.8, -0.8, 4.8, -2.4, 1.2),
         regime_alpha=(1.5, 2.0, 7.5, -2.0, 4.5, -8.5, 5.5),
         channel_beta=(2.2, 2.2, 3.4, -1.5, 0.8, -1.0),
     ),
     AssetSpecV2(
         name="Sugar (USc/lb)", short_name="Sugar", asset_class="Commodity (Softs)", unit="%",
         eq_drift=1.5, base_vol_1y=30.0,
-        # Hybrid food + Brazilian ethanol parity: energy/inflation + EM FX transmission
-        w_direct=(2.4, 3.2, 0.8, -0.8, 5.8, -1.8, 1.6, -1.0, 0.0),
+        w_direct=(2.4, 3.2, 0.8, -0.8, 5.8, -2.2, 1.6),
         regime_alpha=(1.0, 2.5, 8.5, -1.0, 6.5, -9.5, 5.5),
         channel_beta=(2.6, 2.0, 4.2, -1.3, 0.8, -1.0),
     ),
-    # --- MAJOR FX (FIXED WITH FOREIGN POLICY-RATE DIFFERENTIALS!) ---
+    # --- MAJOR FX (Re-anchored on US Real Rates/CPI/M2/Growth + Observable E1 PPP & E8 2Y Curves) ---
     AssetSpecV2(
         name="DXY", short_name="US Dollar Index (DXY)", asset_class="FX", unit="%",
         eq_drift=0.0, base_vol_1y=8.0,
-        # Mundell-Fleming UIP: US-ECB (+2.8, ~58% DXY weight) + US-BOJ (+0.9) + Real Yield (+2.0) - M2 (-1.2)
-        # PLUS Nonlinear Dollar Smile: positive in Hawkish (+2.5) AND Deflationary Recession (+4.5)!
-        w_direct=(-1.2, 0.8, -0.4, 0.3, 0.2, 2.0, 0.4, 2.8, 0.9),
+        w_direct=(-1.6, 1.1, -0.4, 0.3, 0.8, 3.4, 0.4),
         regime_alpha=(-1.5, 1.8, -2.8, 2.8, 1.8, 4.5, -3.0),
         channel_beta=(0.5, -1.2, 0.2, 1.5, -0.5, 2.2),
     ),
     AssetSpecV2(
         name="EUR/USD", short_name="EUR/USD", asset_class="FX", unit="%",
         eq_drift=0.0, base_vol_1y=9.0,
-        # Directly driven by -(Fed - ECB) spread (-3.5) and -US real yields (-2.0) + risk-on tilt
-        w_direct=(1.4, -0.5, 0.4, -0.3, -0.3, -2.0, -0.2, -3.5, 0.0),
+        w_direct=(1.8, -0.8, 0.4, -0.3, -0.9, -3.5, -0.2),
         regime_alpha=(1.8, -1.5, 3.0, -3.2, -2.2, -4.5, 3.0),
         channel_beta=(0.0, 1.4, -0.2, -1.8, 0.5, -2.5),
     ),
     AssetSpecV2(
         name="USD/JPY", short_name="USD/JPY", asset_class="FX", unit="%",
         eq_drift=0.0, base_vol_1y=10.5,
-        # Directly driven by +(Fed - BOJ) spread (+3.2) and +US real yields (+3.5); FALLS in safe-haven Recession (-5.5)!
-        w_direct=(-0.6, 1.5, 0.0, -0.4, 0.8, 3.5, 1.0, 0.0, 3.2),
+        w_direct=(-1.0, 1.8, 0.0, -0.4, 1.4, 5.0, 1.0),
         regime_alpha=(1.0, 4.0, 1.5, 4.5, 2.0, -5.5, -2.5),
         channel_beta=(1.2, -0.6, 0.6, 2.8, 0.0, 2.5),
     ),
     AssetSpecV2(
         name="USD/SGD", short_name="USD/SGD", asset_class="FX", unit="%",
         eq_drift=-0.3, base_vol_1y=5.0,
-        # MAS S$NEER basket dampens USD move (~0.5x DXY)
-        w_direct=(-0.7, 0.2, -0.2, 0.2, 0.1, 1.2, -0.2, 1.2, 0.4),
+        w_direct=(-0.9, 0.3, -0.2, 0.2, 0.4, 1.8, -0.2),
         regime_alpha=(-1.0, 0.5, -1.8, 1.8, 1.0, 2.8, -1.8),
         channel_beta=(-0.2, -0.7, 0.1, 1.0, -0.2, 1.2),
     ),
@@ -617,60 +595,58 @@ MAJOR_ASSETS_V2: list[AssetSpecV2] = [
     AssetSpecV2(
         name="US 2Y Yield (pct)", short_name="US 2Y Yield (bps)", asset_class="Sovereign Yield", unit="bps",
         eq_drift=0.0, base_vol_1y=115.0,
-        # Taylor Rule: strongly tied to Fed policy differentials, inflation, real GDP, and real rates
-        w_direct=(-10.0, 22.0, 5.0, -6.0, 35.0, 48.0, 14.0, 38.0, 18.0),
+        w_direct=(-16.0, 28.0, 5.0, -6.0, 50.0, 62.0, 14.0),
         regime_alpha=(-12.0, 42.0, 22.0, 62.0, 35.0, -78.0, -45.0),
         channel_beta=(18.0, -12.0, 25.0, 38.0, 4.0, 22.0),
     ),
     AssetSpecV2(
         name="US 10Y Yield (pct)", short_name="US 10Y Yield (bps)", asset_class="Sovereign Yield", unit="bps",
         eq_drift=0.0, base_vol_1y=95.0,
-        # Fisher Equation: 1 unit d_r_real = 75 bps, 1 unit d_pi = 150 bps (breakeven ~30 bps) + term premium
-        w_direct=(-4.0, 15.0, 8.0, -5.0, 25.0, 58.0, 10.0, 12.0, 5.0),
+        w_direct=(-5.0, 16.0, 8.0, -5.0, 30.0, 64.0, 10.0),
         regime_alpha=(-10.0, 38.0, 20.0, 45.0, 32.0, -55.0, -32.0),
         channel_beta=(12.0, -5.0, 18.0, 32.0, 8.0, 10.0),
     ),
     AssetSpecV2(
         name="US 30Y Yield (pct)", short_name="US 30Y Yield (bps)", asset_class="Sovereign Yield", unit="bps",
         eq_drift=0.0, base_vol_1y=85.0,
-        w_direct=(-2.0, 12.0, 11.0, -4.0, 22.0, 52.0, 8.0, 8.0, 3.0),
+        w_direct=(-2.0, 12.0, 11.0, -4.0, 25.0, 56.0, 8.0),
         regime_alpha=(-8.0, 30.0, 18.0, 36.0, 30.0, -45.0, -24.0),
         channel_beta=(10.0, -3.0, 16.0, 26.0, 11.0, 6.0),
     ),
 ]
 
 
-# Layer 1: W_chan (6 channels x 9 macro inputs)
-# Columns: [g_M, g_Y, d_Fiscal, d_Trade, d_pi, d_r_real, d_CapEx, d_US_ECB, d_US_BOJ]
+# Layer 1: W_chan (6 channels x 7 pure US macro inputs)
+# Columns: [g_M, g_Y, d_Fiscal, d_Trade, d_pi, d_r_real, d_CapEx]
 W_CHAN_V2 = np.array(
     [
         # h1: Real_Growth_Activity (+g_Y, +CapEx, -Trade/import surge)
-        [ 0.05,  0.65,  0.00, -0.20,  0.00,  0.00,  0.45,  0.00,  0.00],
+        [ 0.05,  0.65,  0.00, -0.20,  0.00,  0.00,  0.45],
         # h2: Excess_Liquidity_Impulse (+g_M - g_Y overhang, -r_real, +Fiscal)
-        [ 0.70, -0.30,  0.15,  0.00, -0.05, -0.30,  0.00, -0.10,  0.00],
+        [ 0.70, -0.30,  0.15,  0.00, -0.05, -0.30,  0.00],
         # h3: Inflation_Pressure (+CPI, +g_M, +Fiscal)
-        [ 0.15,  0.10,  0.10,  0.00,  0.85,  0.00,  0.05,  0.00,  0.00],
-        # h4: Policy_Tightening_Shock (+r_real, -g_M, +CPI, +US-ECB)
-        [-0.25,  0.00,  0.00,  0.00,  0.25,  0.70,  0.00,  0.20,  0.10],
+        [ 0.15,  0.10,  0.10,  0.00,  0.85,  0.00,  0.05],
+        # h4: Policy_Tightening_Shock (+r_real, +CPI, -g_M)
+        [-0.30,  0.00,  0.00,  0.00,  0.30,  0.80,  0.00],
         # h5: Fiscal_Stimulus_Impulse (+Fiscal, +g_M, -Trade)
-        [ 0.15,  0.00,  0.85, -0.15,  0.00,  0.00,  0.00,  0.00,  0.00],
-        # h6: USD_Rate_Differential (+US-ECB, +US-BOJ, +r_real, -g_M)
-        [-0.20,  0.10, -0.05,  0.00,  0.05,  0.45,  0.00,  0.55,  0.35],
+        [ 0.15,  0.00,  0.85, -0.15,  0.00,  0.00,  0.00],
+        # h6: USD_Monetary_Carry (+r_real, +g_Y, -g_M, +Trade, +CPI, -Fiscal, +CapEx)
+        [-0.30,  0.25, -0.10,  0.15,  0.15,  0.75,  0.10],
     ],
     dtype=np.float64,
 )
 
 # Layer 2: Regime Attention Prototypes (7 regimes)
-# W_gate_h (7 x 6): [Growth, ExcessLiq, Inflation, Tightening, Fiscal, USDRateDiff]
+# W_gate_h (7 x 6): [Growth, ExcessLiq, Inflation, Tightening, Fiscal, USDCarry]
 _RAW_W_GATE_H = np.array(
     [
         # R1: Goldilocks_Disinflation (Growth+, Liq mild+, Infl--, Tight--)
         [ 0.60,  0.25, -0.70, -0.55, -0.10, -0.10],
-        # R2: Growth_Normalization (Growth+++, Liq-, Infl-, Tight+, USDRateDiff++)
+        # R2: Growth_Normalization (Growth+++, Liq-, Infl-, Tight+, USDCarry++)
         [ 0.85, -0.30, -0.40,  0.45, -0.15,  0.60],
         # R3: Reflation_Boom (Growth+, Liq++, Infl++, Tight-, Fiscal+)
         [ 0.50,  0.60,  0.70, -0.45,  0.40, -0.25],
-        # R4: Hawkish_Tightening (Growth flat/mild+, Liq--, Infl++, Tight+++, USDRateDiff++)
+        # R4: Hawkish_Tightening (Growth flat/mild+, Liq--, Infl++, Tight+++, USDCarry++)
         [ 0.10, -0.70,  0.60,  0.90, -0.25,  0.65],
         # R5: Stagflation_Shock (Growth---, Liq-, Infl+++, Tight+)
         [-0.80, -0.25,  0.85,  0.45,  0.05,  0.15],
@@ -682,23 +658,23 @@ _RAW_W_GATE_H = np.array(
     dtype=np.float64,
 )
 
-# W_gate_x (7 x 9): [g_M, g_Y, d_Fiscal, d_Trade, d_pi, d_r_real, d_CapEx, d_US_ECB, d_US_BOJ]
+# W_gate_x (7 x 7): [g_M, g_Y, d_Fiscal, d_Trade, d_pi, d_r_real, d_CapEx]
 _RAW_W_GATE_X = np.array(
     [
         # R1: Goldilocks
-        [ 0.15,  0.45, -0.10, -0.10, -0.60, -0.45,  0.45, -0.10,  0.00],
+        [ 0.15,  0.45, -0.10, -0.10, -0.60, -0.45,  0.45],
         # R2: Growth_Normalization ("Good Rate Rise")
-        [-0.15,  0.75, -0.15, -0.20, -0.35,  0.65,  0.55,  0.45,  0.45],
+        [-0.15,  0.75, -0.15, -0.20, -0.35,  0.65,  0.55],
         # R3: Reflation_Boom
-        [ 0.55,  0.45,  0.35, -0.20,  0.60, -0.35,  0.40, -0.20, -0.10],
+        [ 0.55,  0.45,  0.35, -0.20,  0.60, -0.35,  0.40],
         # R4: Hawkish_Tightening
-        [-0.60,  0.05, -0.25,  0.00,  0.50,  0.80,  0.05,  0.55,  0.45],
+        [-0.60,  0.05, -0.25,  0.00,  0.50,  0.80,  0.05],
         # R5: Stagflation_Shock
-        [-0.20, -0.70,  0.00,  0.10,  0.80,  0.35, -0.55,  0.15,  0.10],
+        [-0.20, -0.70,  0.00,  0.10,  0.80,  0.35, -0.55],
         # R6: Deflationary_Recession
-        [-0.10, -0.90,  0.30,  0.45, -0.70, -0.40, -0.65, -0.25, -0.25],
+        [-0.10, -0.90,  0.30,  0.45, -0.70, -0.40, -0.65],
         # R7: QE_Policy_Rescue
-        [ 0.85, -0.25,  0.75,  0.10, -0.30, -0.65, -0.15, -0.45, -0.35],
+        [ 0.85, -0.25,  0.75,  0.10, -0.30, -0.65, -0.15],
     ],
     dtype=np.float64,
 )
@@ -781,12 +757,12 @@ class EconMoENetV2:
             return vec[None, :], True
         arr = np.asarray(x, dtype=np.float64)
         if arr.ndim == 1:
-            if arr.shape[0] != len(self.input_names):
+            if arr.shape[0] not in (len(self.input_names), 9):
                 raise ValueError(f"Expected {len(self.input_names)} macro inputs, got {arr.shape}")
-            return arr[None, :], True
-        if arr.ndim == 2 and arr.shape[1] == len(self.input_names):
-            return arr, False
-        raise ValueError(f"Expected shape (9,) or (N, 9), got {arr.shape}")
+            return arr[:len(self.input_names)][None, :], True
+        if arr.ndim == 2 and arr.shape[1] in (len(self.input_names), 9):
+            return arr[:, :len(self.input_names)], False
+        raise ValueError(f"Expected shape (7,) or (N, 7), got {arr.shape}")
 
     def forward(self, x: np.ndarray | list[float] | dict[str, float]) -> dict[str, Any]:
         X, was_single = self._to_array(x)
@@ -907,7 +883,7 @@ class EconMoENetV2:
                 X_seq = X_seq[None, :]
 
         # Economic carryover weights per variable (monetary & inflation overhangs persist more than trade/fiscal)
-        gate_carry = persistence_lambda * np.array([0.80, 0.55, 0.40, 0.25, 0.75, 0.50, 0.55, 0.45, 0.45], dtype=np.float64)
+        gate_carry = persistence_lambda * np.array([0.80, 0.55, 0.40, 0.25, 0.75, 0.50, 0.55], dtype=np.float64)
         state = np.zeros(len(self.input_names), dtype=np.float64)
         outputs = []
         for yr_idx, x_t in enumerate(X_seq, start=1):
@@ -936,8 +912,26 @@ class EconMoENetV2:
 
 
 # =============================================================================
-# 2B. ECONMOE-NET V4: 49-STATE MACRO + PHYSICAL COMMODITY FiLM & STAGE-1 TAYLOR FORECASTER
+# 2B. ECONMOE-NET V5: 86-STATE MACRO + SOVEREIGN CURVE + COMMODITY FiLM & STAGE-1 FIN-ACCEL
 # =============================================================================
+
+COMMODITY_REAL_COST_MAP: list[tuple[str, str, bool]] = [
+    ("z10y_real_gold", "Gold (USD/oz)", True),
+    ("z10y_real_silver", "Silver (USD/oz)", True),
+    ("z10y_real_copper", "Copper (USD/lb)", False),
+    ("z10y_real_wti", "WTI Crude (USD/bbl)", False),
+    ("z10y_real_brent", "Brent Crude (USD/bbl)", False),
+    ("z10y_real_rbob", "RBOB Gasoline (USD/gal)", False),
+    ("z10y_real_ulsd", "Heating Oil (USD/gal)", False),
+    ("z10y_real_natgas", "Natural Gas (USD/MMBtu)", False),
+    ("z10y_real_corn", "Corn (USc/bu)", False),
+    ("z10y_real_wheat", "Wheat (USc/bu)", False),
+    ("z10y_real_soybeans", "Soybeans (USc/bu)", False),
+    ("z10y_real_soyoil", "Soybean Oil (USc/lb)", False),
+    ("z10y_real_soymeal", "Soybean Meal (USD/st)", False),
+    ("z10y_real_coffee", "Coffee (USc/lb)", False),
+    ("z10y_real_sugar", "Sugar (USc/lb)", False),
+]
 
 ENV_STATE_NAMES: list[str] = [
     # Block A (0..12): v3 Core Macro & Rates States
@@ -947,12 +941,12 @@ ENV_STATE_NAMES: list[str] = [
     "curve_10y_ff",          # 3: US 10Y - Fed Funds Spread (% pts) -> Stage-1 policy stance
     "cpi_level",             # 4: US CPI YoY Level (%) -> Stage-1 Taylor Rule inflation gap
     "fiscal_def_level",      # 5: US TTM Fiscal Deficit (% GDP) -> Fiscal Dominance
-    "us_ecb_carry",          # 6: Fed Funds - ECB Rate (% pts) -> Stage-1 spread reversion
-    "us_boj_carry",          # 7: Fed Funds - BOJ Rate (% pts) -> Stage-1 spread reversion
+    "us_ecb_carry",          # 6: Fed Funds - ECB Rate (% pts) -> Forward policy-gap reference
+    "us_boj_carry",          # 7: Fed Funds - BOJ Rate (% pts) -> Forward policy-gap reference
     "vol21d_spx",            # 8: SPX 21d Annualized Vol (%) -> Valuation / Fear discount
     "z252_hyg_tlt",          # 9: Causal 252d Z-Score of HYG/TLT -> Credit stress discount
     "debt_to_gdp",           # 10: US Federal Debt (% GDP, GFDEGDQ188S) -> Fiscal Dominance
-    "unrate",                # 11: US Unemployment Rate (%, UNRATE) -> Convex Phillips Slack
+    "unrate",                # 11: US Unemployment Rate (%, UNRATE) -> Phillips Slack & Convex AS Gate
     "hy_oas",                # 12: US HY Credit Spread (%, BAMLH0A0HYM2) -> Credit Risk Premium
     # Block B (13..20): Expanded Macro Financial & Global Trade States
     "vix_level",             # 13: CBOE ^VIX 30D Implied Vol (%)
@@ -963,7 +957,7 @@ ENV_STATE_NAMES: list[str] = [
     "freight_rel_mom",       # 18: 63d log-return(^DJT / ^GSPC) (%) -> Dow Theory Freight Cycle
     "global_em_rel_mom",     # 19: 63d log-return(EEM / ^GSPC) (%) -> Global EM Cycle
     "us_trade_yoy",          # 20: Avg(US Exports YoY, US Imports YoY) (%) -> Real Trade Volume
-    # Block C (21..30): Commodity Futures Term Structure (Pure Annualized 63d Roll Yield)
+    # Block C (21..30): Commodity Futures Term Structure (Pure Annualized 252d Roll Yield)
     "roll_wti",              # 21: USO vs CL=F - FF (+ = Backwardation, - = Contango)
     "roll_brent",            # 22: BNO vs BZ=F - FF
     "roll_natgas",           # 23: UNG vs NG=F - FF
@@ -973,7 +967,7 @@ ENV_STATE_NAMES: list[str] = [
     "roll_wheat",            # 27: WEAT vs ZW=F - FF
     "roll_soybeans",         # 28: SOYB vs ZS=F - FF
     "roll_sugar",            # 29: CANE vs SB=F - FF
-    "roll_dba",              # 30: DBA vs Agri Futures - FF (Coffee/Softs proxy)
+    "roll_dba",              # 30: DBA vs Agri Futures - FF
     # Block D1 (31..42): Physical Storage & Trade Flows (EIA Weekly + USDA Global STU)
     "inv_dev_crude",         # 31: EIA Commercial Crude Stocks % dev vs 5Y seasonal avg
     "inv_dev_gasoline",      # 32: EIA Motor Gasoline Stocks % dev vs 5Y seasonal avg
@@ -994,6 +988,37 @@ ENV_STATE_NAMES: list[str] = [
     "z252_soy_crush",        # 46: Soybean Board Crush Margin 252d Z-score
     "z252_soy_corn",         # 47: Soybeans / Corn Acreage Planting Ratio 252d Z-score
     "z252_oil_meal",         # 48: Soybean Oil / Soybean Meal Joint-Product Share 252d Z-score
+    # Block E1 (49..52): BIS Monthly Broad REER PPP Misalignment (% dev vs 10Y causal mean, +1m lagged)
+    "reer_dev_us",           # 49: BIS US Broad REER % dev vs 10Y trailing mean
+    "reer_dev_ea",           # 50: BIS Euro Area Broad REER % dev vs 10Y trailing mean
+    "reer_dev_jp",           # 51: BIS Japan Broad REER % dev vs 10Y trailing mean
+    "reer_dev_sg",           # 52: BIS Singapore Broad REER % dev vs 10Y trailing mean
+    # Block E2 (53..55): Domar Debt Sustainability & Term-Premium Saturation
+    "g_nom_trail",           # 53: Trailing 1Y US Nominal GDP Growth (%) -> Domar r_eff - g_nom
+    "curve_10y_3m",          # 54: US 10Y - 3M Yield Spread (% pts) -> Estrella-Mishkin & Term Premium
+    "curve_30y_10y",         # 55: US 30Y - 10Y Yield Spread (% pts) -> Long-end Term Premium
+    # Block E4 (56): Slow-Moving Fundamental Equity Valuation
+    "z10y_spx_gdp",          # 56: Causal 10Y Z-Score of ln(S&P 500 / US Nominal GDP) (Buffett Indicator)
+    # Block E5 (57..58): China Credit Impulse (BIS 2Q-lagged) & China Sovereign Curve
+    "cn_credit_impulse",     # 57: Second derivative of China Private Non-Fin Credit % GDP (pp)
+    "cn_curve_10y_2y",       # 58: China 10Y - 2Y Sovereign Yield Spread (% pts)
+    # Block E6 (59..60): Financial Accelerator (Chicago Fed Weekly NFCI)
+    "nfci_level",            # 59: Chicago Fed NFCI (0=avg, >0=tighter)
+    "nfci_credit",           # 60: Chicago Fed NFCI Credit Subindex (bank lending tightness)
+    # Block E7A (61..75): Commodity 10Y Real Marginal Cost Curves (ln(P_c / US_CPI) 10Y Z-scores)
+    *[k for k, _, _ in COMMODITY_REAL_COST_MAP],
+    # Block E7B (76..78): Producer-Currency Cost Pass-Through (% log dev vs 3Y causal mean)
+    "fx_dev_usdbrl",         # 76: USD/BRL % log dev vs 3Y mean (+ = BRL weak -> bearish Coffee/Sugar/Soy)
+    "fx_dev_usdclp",         # 77: USD/CLP % log dev vs 3Y mean (+ = CLP weak -> bearish Copper)
+    "fx_dev_usdaud",         # 78: USD/AUD % log dev vs 3Y mean (+ = AUD weak -> bearish Copper/Wheat)
+    # Block E8 (79..85): International 7-Country Sovereign Yield Curves & Market-Priced 2Y Carry
+    "ea_curve_10y_2y",       # 79: Euro Area 10Y - 2Y Slope (% pts) -> DAX
+    "uk_curve_10y_2y",       # 80: UK 10Y - 2Y Slope (% pts) -> FTSE 100
+    "jp_curve_10y_2y",       # 81: Japan 10Y - 2Y Slope (% pts) -> Nikkei 225
+    "sg_curve_10y_2y",       # 82: Singapore 10Y - 2Y Slope (% pts) -> STI
+    "spread_2y_us_ea",       # 83: US 2Y - EA 2Y Sovereign Yield Spread (% pts) -> EUR/USD & DXY
+    "spread_2y_us_jp",       # 84: US 2Y - JP 2Y Sovereign Yield Spread (% pts) -> USD/JPY & Nikkei
+    "spread_2y_us_sg",       # 85: US 2Y - SG 2Y Sovereign Yield Spread (% pts) -> USD/SGD
 ]
 
 ENV_NEUTRAL = np.array(
@@ -1008,6 +1033,22 @@ ENV_NEUTRAL = np.array(
         0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00,
         # Block D2 (6)
         0.00, 0.00, 0.00, 0.00, 0.00, 0.00,
+        # Block E1 (4)
+        0.00, 0.00, 0.00, 0.00,
+        # Block E2 (3)
+        4.50, 1.00, 0.45,
+        # Block E4 (1)
+        0.00,
+        # Block E5 (2)
+        0.00, 0.55,
+        # Block E6 (2)
+        -0.25, -0.15,
+        # Block E7A (15)
+        *([0.00] * 15),
+        # Block E7B (3)
+        0.00, 0.00, 0.00,
+        # Block E8 (7)
+        0.75, 0.65, 0.55, 0.70, 0.80, 1.60, 0.40,
     ],
     dtype=np.float64,
 )
@@ -1020,12 +1061,19 @@ def _mod_duration(yield_pct: np.ndarray, maturity_yrs: float) -> np.ndarray:
     return (1.0 - np.power(1.0 + y, -maturity_yrs)) / y
 
 
+def _sigmoid(x: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -30.0, 30.0)))
+
+
 def forecast_taylor_curve_macro(
     S: np.ndarray | dict[str, float],
     X_trail: np.ndarray | dict[str, float],
 ) -> np.ndarray:
     """
-    Zero-Training Stage-1 Strictly Causal 1-Year Macro Forecaster (Taylor Rule + Yield Curve).
+    Zero-Training Stage-1 Strictly Causal 7-Input US Macro Forecaster (v5):
+      - Taylor Rule (1993) policy rate gap
+      - Estrella-Mishkin Yield Curve (55% US 10Y-3M + 45% US 10Y-2Y)
+      - Minsky / Bernanke-Gertler Financial Accelerator Gate (Chicago Fed NFCI & Credit Subindex)
     Uses ONLY observable Environment State S_t and trailing macro X_trail_t known at date t.
     """
     if isinstance(S, dict):
@@ -1038,17 +1086,21 @@ def forecast_taylor_curve_macro(
     if isinstance(X_trail, dict):
         x_tr = np.array([[float(X_trail.get(k, THEORY_MU_0[i])) for i, k in enumerate(MACRO_INPUT_NAMES)]], dtype=np.float64)
     else:
-        x_tr = np.atleast_2d(np.asarray(X_trail, dtype=np.float64))
+        x_tr = np.atleast_2d(np.asarray(X_trail, dtype=np.float64))[:, :len(MACRO_INPUT_NAMES)]
 
-    y10y = s_arr[:, 0]
-    r_real = s_arr[:, 1]
-    curve_10_2 = s_arr[:, 2]
-    curve_10_ff = s_arr[:, 3]
-    cpi_lvl = s_arr[:, 4]
-    fiscal_lvl = s_arr[:, 5]
-    us_ecb = s_arr[:, 6]
-    us_boj = s_arr[:, 7]
-    unrate = s_arr[:, 11]
+    def sc(name: str) -> np.ndarray:
+        return s_arr[:, ENV_IDX[name]]
+
+    y10y = sc("y10y_level")
+    r_real = sc("r_real_level")
+    curve_10_2 = sc("curve_10y_2y")
+    curve_10_3m = sc("curve_10y_3m")
+    curve_10_ff = sc("curve_10y_ff")
+    cpi_lvl = sc("cpi_level")
+    fiscal_lvl = sc("fiscal_def_level")
+    unrate = sc("unrate")
+    nfci = sc("nfci_level")
+    nfci_cred = sc("nfci_credit")
 
     fed_funds = y10y - curve_10_ff
 
@@ -1056,56 +1108,38 @@ def forecast_taylor_curve_macro(
     taylor_ff = 1.0 + cpi_lvl + 0.5 * (cpi_lvl - 2.0) - 0.5 * (unrate - 4.5)
     policy_gap = np.clip(taylor_ff - fed_funds, -4.0, 5.0)
 
-    # Estrella-Mishkin yield-curve growth signal + real-rate drag + mild trailing persistence
+    # Estrella-Mishkin Curve Signal gated by Bernanke-Gertler / Minsky Financial Accelerator (NFCI & Credit)
+    curve_em = 0.55 * (curve_10_3m - 1.00) + 0.45 * (curve_10_2 - 0.60)
+    fin_tight = _sigmoid((0.55 * nfci_cred + 0.45 * nfci + 0.15) / 0.35)
+    curve_pos = np.maximum(0.0, curve_em)
+    curve_neg = np.minimum(0.0, curve_em) * (0.35 + 0.65 * fin_tight)
+    nfci_drag = np.maximum(0.0, np.tanh((nfci + 0.10) / 0.70))
+
     g_y_hat = np.clip(
-        2.2 + 0.65 * (curve_10_2 - 0.6) - 0.35 * (r_real - 1.25) + 0.15 * (x_tr[:, 1] - 2.2),
-        -2.5,
+        2.2 + 0.60 * (curve_pos + curve_neg) - 0.90 * nfci_drag - 0.30 * (r_real - 1.25) + 0.15 * (x_tr[:, 1] - 2.2),
+        -2.8,
         4.5,
     )
-    g_m_hat = np.clip(5.5 + 0.25 * (x_tr[:, 0] - 5.5) - 0.85 * policy_gap, -3.0, 14.0)
-    d_fiscal_hat = -0.25 * (fiscal_lvl - 4.0) + 0.80 * np.maximum(0.0, -curve_10_2)
+    g_m_hat = np.clip(5.5 + 0.25 * (x_tr[:, 0] - 5.5) - 0.80 * policy_gap + 1.50 * nfci_drag, -3.0, 14.0)
+    d_fiscal_hat = -0.25 * (fiscal_lvl - 4.0) + 0.80 * np.maximum(0.0, -curve_neg) + 1.00 * nfci_drag
     d_trade_hat = -0.15 * (g_y_hat - 2.2)
 
     excess_m_trail = x_tr[:, 0] - x_tr[:, 1]
-    d_pi_hat = np.clip(-0.40 * (cpi_lvl - 2.2) + 0.08 * (excess_m_trail - 3.0), -3.5, 3.0)
-    d_r_real_hat = np.clip(0.22 * policy_gap - 0.25 * (r_real - 1.25), -1.5, 2.0)
-    d_capex_hat = 0.20 * (g_y_hat - 2.2) + 0.10 * x_tr[:, 6]
-    d_us_ecb_hat = 0.25 * policy_gap - 0.20 * (us_ecb - 0.5)
-    d_us_boj_hat = 0.28 * policy_gap - 0.15 * (us_boj - 1.5)
+    d_pi_hat = np.clip(-0.40 * (cpi_lvl - 2.2) + 0.08 * (excess_m_trail - 3.0) - 0.40 * nfci_drag, -3.5, 3.0)
+    d_r_real_hat = np.clip(0.22 * policy_gap - 0.25 * (r_real - 1.25) - 0.45 * nfci_drag, -1.6, 2.0)
+    d_capex_hat = 0.22 * (g_y_hat - 2.2) - 0.20 * nfci_drag + 0.10 * x_tr[:, 6]
 
     out = np.column_stack(
-        [g_m_hat, g_y_hat, d_fiscal_hat, d_trade_hat, d_pi_hat, d_r_real_hat, d_capex_hat, d_us_ecb_hat, d_us_boj_hat]
+        [g_m_hat, g_y_hat, d_fiscal_hat, d_trade_hat, d_pi_hat, d_r_real_hat, d_capex_hat]
     )
     return out[0] if single else out
 
 
-class EconMoENetV4:
+class EconMoENetV5:
     """
-    Production EconMoE-Net v4: Zero-Training 34-Asset Macro + Physical Commodity FiLM Network.
+    Production EconMoE-Net v5: Zero-Training 7-Input, 86-State Multi-Asset FiLM Network.
     ZERO historically trained parameters.
-
-    Strictly orthogonal multi-block FiLM conditioning on 49 observable states (NOAA weather omitted):
-      Block A (v3 Macro FiLM):
-        1. Exact Bond Modified Duration Convexity: D_mod(y_10Y, T) / D_mod(3.25%, T)
-        2. Fiscal Dominance / FTPL: chronic deficits & high Debt/GDP -> Gold/Silver & 30Y term premium
-        3. Credit / Volatility Valuation Risk Premium: HYG/TLT Z-score + SPX Vol + HY OAS + real yield
-        4. Convex Phillips Curve Labor Slack: UNRATE vs NAIRU (4.5%)
-      Block B (Expanded Macro Financial & Trade States):
-        5. Treasury Bond Vol (^MOVE) -> Rates liquidity term premium & Gold safe-haven carry
-        6. Equity Variance Risk Premium (^VIX - RV21) & VIX Term Inversion (^VIX / ^VIX3M)
-        7. Market-Implied Inflation Expectations Regime (10Y Breakeven > 2.4%)
-        8. Global Physical Freight & Trade Cycle (^DJT/^GSPC, EEM/^GSPC, US Exports+Imports YoY)
-      Block C (Commodity Futures Term Structure):
-        9. Expectations Hypothesis of Futures Prices (Contango/Backwardation pure roll yield -> 1Y spot reversion)
-      Block D1 (Physical Storage & Trade Flows):
-        10. Kaldor-Ezekiel 12M Cobweb Supply-Response + Stockout Convexity FiLM (EIA Weekly + USDA Global STU)
-        11. US Crude Oil Net Export Pull (EIA Exports - Imports 1Y change)
-      Block D2 (Physical Processing, Joint-Product & Acreage Arbitrage):
-        12. 3-2-1 Refinery Crack, RBOB/ULSD Slate, Brent-WTI Basis, Soybean Crush, Soyoil/Soymeal,
-            Soybeans/Corn Acreage Parity (2.5x eq), and Biofuel Spillover.
-
-    When use_v4_states=False, reduces to pure v3 Macro FiLM on 34 assets.
-    When S == ENV_NEUTRAL (or use_env_state=False), reduces identically to EconMoE-Net v2.
+    Supports ablation flags: use_env_state, use_v4_states, use_v5_states.
     """
 
     def __init__(
@@ -1113,10 +1147,12 @@ class EconMoENetV4:
         enable_regime_gating: bool = True,
         use_env_state: bool = True,
         use_v4_states: bool = True,
+        use_v5_states: bool = True,
     ) -> None:
         self.base = EconMoENetV2(enable_regime_gating=enable_regime_gating)
         self.use_env_state = bool(use_env_state)
         self.use_v4_states = bool(use_v4_states)
+        self.use_v5_states = bool(use_v5_states)
         self.assets = self.base.assets
         self.input_names = self.base.input_names
         self.channel_names = self.base.channel_names
@@ -1345,6 +1381,144 @@ class EconMoENetV4:
             delta_alpha[:, self.asset_idx["Corn (USc/bu)"]] += -1.5 * bio_sig
             delta_alpha[:, self.asset_idx["Sugar (USc/lb)"]] += -1.8 * bio_sig
 
+        # v5 Telemetry defaults
+        as_tightness = np.ones(n, dtype=np.float64)
+        domar_gate = np.ones(n, dtype=np.float64)
+        tp_steep = np.zeros(n, dtype=np.float64)
+        val_stretch = np.zeros(n, dtype=np.float64)
+        cn_imp_sig = np.zeros(n, dtype=np.float64)
+        ppp_dxy_sig = np.zeros(n, dtype=np.float64)
+
+        if self.use_v5_states:
+            # --- MODULE E1: PPP / BIS REER Mean Reversion (Rogoff 1996) + Dornbusch Damping + Energy ToT ---
+            reer_us = sc("reer_dev_us")
+            reer_ea = sc("reer_dev_ea")
+            reer_jp = sc("reer_dev_jp")
+            reer_sg = sc("reer_dev_sg")
+
+            ppp_dxy = reer_us
+            ppp_eur = reer_ea - reer_us
+            ppp_jpy = reer_us - reer_jp
+            ppp_sgd = reer_us - reer_sg
+
+            ppp_dxy_sig = np.tanh(ppp_dxy / 18.0)
+            delta_alpha[:, self.asset_idx["DXY"]] += -3.2 * ppp_dxy_sig
+            delta_alpha[:, self.asset_idx["EUR/USD"]] += -3.5 * np.tanh(ppp_eur / 20.0)
+            delta_alpha[:, self.asset_idx["USD/JPY"]] += -4.2 * np.tanh(ppp_jpy / 25.0)
+            delta_alpha[:, self.asset_idx["USD/SGD"]] += -1.8 * np.tanh(ppp_sgd / 18.0)
+
+            for fx_name, misalign in [
+                ("DXY", ppp_dxy),
+                ("EUR/USD", ppp_eur),
+                ("USD/JPY", ppp_jpy),
+                ("USD/SGD", ppp_sgd),
+            ]:
+                stretch = np.maximum(0.0, np.tanh((np.abs(misalign) - 12.0) / 15.0))
+                gamma_rate_sens[:, self.asset_idx[fx_name]] *= (1.0 - 0.25 * stretch)
+
+            tot_energy = np.tanh(sc("z10y_real_brent") / 1.5)
+            delta_alpha[:, self.asset_idx["EUR/USD"]] += -1.5 * tot_energy
+            delta_alpha[:, self.asset_idx["USD/JPY"]] += +1.8 * tot_energy
+            delta_alpha[:, self.asset_idx["DXY"]] += +0.8 * tot_energy
+
+            # --- MODULE E2: Domar Debt Sustainability Gate (r_eff - g_nom) + Term-Premium Saturation ---
+            g_nom = sc("g_nom_trail")
+            domar_gap = y10y - g_nom
+            domar_gate = 0.25 + 0.75 * _sigmoid((domar_gap + 0.50) / 1.25)
+
+            tp_steep = np.tanh(
+                0.55 * (sc("curve_30y_10y") - 0.50) / 0.45
+                + 0.45 * (sc("curve_10y_3m") - 1.20) / 1.20
+            )
+            tp_priced_in = np.maximum(0.0, tp_steep)
+
+            fiscal_bond_eff = fiscal_dom * domar_gate * (1.0 - 0.65 * tp_priced_in)
+            fiscal_bond_diff = fiscal_bond_eff - fiscal_dom
+            delta_alpha[:, self.asset_idx["US 20+Y Treasury (TLT)"]] += -2.0 * fiscal_bond_diff
+            delta_alpha[:, self.asset_idx["US 30Y Yield (pct)"]] += +12.0 * fiscal_bond_diff
+
+            fiscal_metal_mult = 0.65 + 0.35 * domar_gate
+            delta_alpha[:, self.asset_idx["Gold (USD/oz)"]] += 6.5 * fiscal_dom * (fiscal_metal_mult - 1.0)
+            delta_alpha[:, self.asset_idx["Silver (USD/oz)"]] += 7.5 * fiscal_dom * (fiscal_metal_mult - 1.0)
+
+            delta_alpha[:, self.asset_idx["US 20+Y Treasury (TLT)"]] += +2.2 * tp_steep
+            delta_alpha[:, self.asset_idx["US Agg Bond (AGG)"]] += +0.9 * tp_steep
+            delta_alpha[:, self.asset_idx["US 30Y Yield (pct)"]] += -12.0 * tp_steep
+            delta_alpha[:, self.asset_idx["US 10Y Yield (pct)"]] += -10.0 * tp_steep
+
+            # --- MODULE E3: New Keynesian Convex AS / Okun's Law Output-Gap Gate ---
+            as_tightness = _sigmoid((6.0 - unrate) / 0.85)
+
+            # --- MODULE E4: Slow-Moving Fundamental Equity Valuation (Causal 10Y Buffett Z) ---
+            val_stretch = np.tanh(sc("z10y_spx_gdp") / 1.8)
+            delta_alpha[:, self.asset_idx["S&P 500"]] += -3.2 * val_stretch
+            delta_alpha[:, self.asset_idx["Nasdaq Composite"]] += -4.0 * val_stretch
+            delta_alpha[:, self.asset_idx["Dow Jones"]] += -2.6 * val_stretch
+            for col in ("DAX", "FTSE 100", "Nikkei 225", "STI"):
+                delta_alpha[:, self.asset_idx[col]] += -1.5 * val_stretch
+            delta_alpha[:, self.asset_idx["US High Yield (HYG)"]] += -1.2 * val_stretch
+
+            # --- MODULE E5: China Credit Impulse (BIS 2Q-lagged) + China 10Y-2Y Curve ---
+            cn_imp_sig = np.tanh(sc("cn_credit_impulse") / 8.0)
+            cn_slope_sig = np.tanh((sc("cn_curve_10y_2y") - 0.55) / 0.45)
+
+            delta_alpha[:, self.asset_idx["CSI 300"]] += 4.5 * cn_imp_sig + 2.5 * cn_slope_sig
+            delta_alpha[:, self.asset_idx["Hang Seng"]] += 4.2 * cn_imp_sig + 2.2 * cn_slope_sig
+            delta_alpha[:, self.asset_idx["STI"]] += 2.0 * cn_imp_sig + 1.0 * cn_slope_sig
+            delta_alpha[:, self.asset_idx["Copper (USD/lb)"]] += 4.0 * cn_imp_sig + 1.5 * cn_slope_sig
+            delta_alpha[:, self.asset_idx["Soybeans (USc/bu)"]] += 2.0 * cn_imp_sig
+            delta_alpha[:, self.asset_idx["Soybean Meal (USD/st)"]] += 1.5 * cn_imp_sig
+            delta_alpha[:, self.asset_idx["Brent Crude (USD/bbl)"]] += 1.8 * cn_imp_sig
+            delta_alpha[:, self.asset_idx["WTI Crude (USD/bbl)"]] += 1.5 * cn_imp_sig
+
+            # --- MODULE E7A: Commodity Marginal Production Cost Floor (All 15 Commodities) ---
+            for env_col, asset_name, is_monetary in COMMODITY_REAL_COST_MAP:
+                z_real = sc(env_col)
+                up_amp = 2.0 if is_monetary else 4.2
+                dn_amp = 1.2 if is_monetary else 2.2
+                floor_up = up_amp * np.maximum(0.0, np.tanh((-z_real - 0.5) / 1.1))
+                cap_dn = -dn_amp * np.maximum(0.0, np.tanh((z_real - 1.2) / 1.2))
+                delta_alpha[:, self.asset_idx[asset_name]] += floor_up + cap_dn
+
+            # --- MODULE E7B: Producer-Currency Cost Pass-Through (BRL, CLP, AUD) ---
+            brl_sig = np.tanh(sc("fx_dev_usdbrl") / 18.0)
+            delta_alpha[:, self.asset_idx["Coffee (USc/lb)"]] += -3.2 * brl_sig
+            delta_alpha[:, self.asset_idx["Sugar (USc/lb)"]] += -3.2 * brl_sig
+            delta_alpha[:, self.asset_idx["Soybeans (USc/bu)"]] += -2.4 * brl_sig
+            delta_alpha[:, self.asset_idx["Soybean Meal (USD/st)"]] += -1.8 * brl_sig
+            delta_alpha[:, self.asset_idx["Soybean Oil (USc/lb)"]] += -1.5 * brl_sig
+
+            clp_sig = np.tanh(sc("fx_dev_usdclp") / 15.0)
+            aud_sig = np.tanh(sc("fx_dev_usdaud") / 15.0)
+            delta_alpha[:, self.asset_idx["Copper (USD/lb)"]] += -2.8 * (0.60 * clp_sig + 0.40 * aud_sig)
+            delta_alpha[:, self.asset_idx["Wheat (USc/bu)"]] += -1.5 * aud_sig
+
+            # --- MODULE E8: International 7-Country Sovereign Curves + 2Y Carry & Forward Gaps ---
+            delta_alpha[:, self.asset_idx["DAX"]] += 3.0 * np.tanh((sc("ea_curve_10y_2y") - 0.75) / 0.80)
+            delta_alpha[:, self.asset_idx["FTSE 100"]] += 2.5 * np.tanh((sc("uk_curve_10y_2y") - 0.65) / 0.80)
+            delta_alpha[:, self.asset_idx["Nikkei 225"]] += 2.8 * np.tanh((sc("jp_curve_10y_2y") - 0.55) / 0.55)
+            delta_alpha[:, self.asset_idx["STI"]] += 2.5 * np.tanh((sc("sg_curve_10y_2y") - 0.70) / 0.70)
+
+            sp2_ea = sc("spread_2y_us_ea")
+            sp2_jp = sc("spread_2y_us_jp")
+            sp2_sg = sc("spread_2y_us_sg")
+
+            carry_us_ea = np.tanh((sp2_ea - 0.80) / 1.50)
+            carry_us_jp = np.tanh((sp2_jp - 1.60) / 1.80)
+            carry_us_sg = np.tanh((sp2_sg - 0.40) / 1.00)
+
+            fwd_gap_ecb = np.tanh((sp2_ea - sc("us_ecb_carry")) / 1.50)
+            fwd_gap_boj = np.tanh((sp2_jp - sc("us_boj_carry")) / 1.50)
+
+            delta_alpha[:, self.asset_idx["EUR/USD"]] += -2.0 * carry_us_ea - 1.2 * fwd_gap_ecb
+            delta_alpha[:, self.asset_idx["USD/JPY"]] += +2.4 * carry_us_jp + 1.5 * fwd_gap_boj
+            delta_alpha[:, self.asset_idx["USD/SGD"]] += +1.2 * carry_us_sg
+            delta_alpha[:, self.asset_idx["DXY"]] += (
+                +1.8 * (0.72 * carry_us_ea + 0.28 * carry_us_jp)
+                + 1.0 * (0.72 * fwd_gap_ecb + 0.28 * fwd_gap_boj)
+            )
+            delta_alpha[:, self.asset_idx["Nikkei 225"]] += +1.5 * fwd_gap_boj
+
         return {
             "gamma_rate_sens": gamma_rate_sens,
             "gamma_macro": gamma_macro,
@@ -1359,6 +1533,12 @@ class EconMoENetV4:
             "avg_energy_inv_dev": avg_energy_inv_dev,
             "avg_agri_stu_dev": avg_agri_stu_dev,
             "avg_comm_roll": avg_comm_roll,
+            "as_tightness": as_tightness,
+            "domar_gate": domar_gate,
+            "tp_steep": tp_steep,
+            "val_stretch": val_stretch,
+            "cn_imp_sig": cn_imp_sig,
+            "ppp_dxy_sig": ppp_dxy_sig,
         }
 
     def forward(
@@ -1371,12 +1551,17 @@ class EconMoENetV4:
         S = self._env_to_array(env, n)
         film = self.compute_film_telemetry(S)
 
-        # Layer 0-2 identical to v2 (clean regime classification without gate double-counting)
+        # Layer 0-2: 7 pure US macro inputs -> 6 channels -> 7 regimes (+ Module E3 Convex AS Gate)
         z = (X - self.base.mu_0[None, :]) / self.base.sigma_0[None, :]
         L = self.base.saturation_limit
         x_tilde = L * np.tanh(z / L)
         h = np.tanh(x_tilde @ self.base.W_chan.T)
         logits = (h @ self.base.W_gate_h.T + x_tilde @ self.base.W_gate_x.T + self.base.b_gate[None, :]) / self.base.temperature
+        if self.use_v5_states and self.use_env_state:
+            unrate = S[:, ENV_IDX["unrate"]]
+            deep_slack = np.maximum(0.0, np.tanh((unrate - 5.8) / 1.5))
+            logits[:, 4] = logits[:, 4] - 1.10 * deep_slack
+
         if self.base.enable_regime_gating:
             probs = self.base._softmax(logits)
         else:
@@ -1385,15 +1570,20 @@ class EconMoENetV4:
         ent = -np.sum(probs * np.log(np.clip(probs, 1e-12, 1.0)), axis=1)
         conf = 1.0 - ent / math.log(len(self.regime_names))
 
-        # Layer 3: FiLM-modulated Direct Structural Skip + Mixture-of-Experts + Dynamic Carry
-        rate_cols = [4, 5, 7, 8]
-        non_rate_cols = [0, 1, 2, 3, 6]
+        # Layer 3: FiLM-modulated Direct Structural Skip (rate_cols=[4, 5]) + Mixture-of-Experts + Dynamic Carry
+        rate_cols = [4, 5]                # d_pi_CPI, d_r_real
+        non_rate_cols = [0, 1, 2, 3, 6]   # g_M, g_Y, d_Fiscal_GDP, d_Trade_GDP, d_CapEx_GDP
         comp_direct_rate = x_tilde[:, rate_cols] @ self.base.W_direct[:, rate_cols].T
         comp_direct_nonrate = x_tilde[:, non_rate_cols] @ self.base.W_direct[:, non_rate_cols].T
         comp_direct = comp_direct_nonrate + film["gamma_rate_sens"] * comp_direct_rate
 
         expert_chan = np.einsum("kmc,nc->nkm", self.base.V_experts, h)
         expert_total = self.base.M_regime.T[None, :, :] + expert_chan
+        if self.use_v5_states and self.use_env_state:
+            as_scale = 0.25 + 0.75 * film["as_tightness"]
+            neg_stag_mask = (self.base.M_regime[:, 4] < 0.0)
+            expert_total[:, 4, neg_stag_mask] *= as_scale[:, None]
+
         if self.base.enable_regime_gating:
             comp_moe = np.einsum("nk,nkm->nm", probs, expert_total)
         else:
@@ -1439,6 +1629,12 @@ class EconMoENetV4:
             "film_avg_energy_inv_dev": film["avg_energy_inv_dev"],
             "film_avg_agri_stu_dev": film["avg_agri_stu_dev"],
             "film_avg_comm_roll": film["avg_comm_roll"],
+            "film_as_tightness": film["as_tightness"],
+            "film_domar_gate": film["domar_gate"],
+            "film_tp_steep": film["tp_steep"],
+            "film_val_stretch": film["val_stretch"],
+            "film_cn_imp_sig": film["cn_imp_sig"],
+            "film_ppp_dxy_sig": film["ppp_dxy_sig"],
         }
         if was_single:
             return {k: v[0] for k, v in out.items()}
@@ -1497,6 +1693,12 @@ class EconMoENetV4:
                 "avg_energy_inv_dev": round(float(res["film_avg_energy_inv_dev"]), 2),
                 "avg_agri_stu_dev": round(float(res["film_avg_agri_stu_dev"]), 2),
                 "avg_comm_roll": round(float(res["film_avg_comm_roll"]), 2),
+                "as_tightness": round(float(res["film_as_tightness"]), 3),
+                "domar_gate": round(float(res["film_domar_gate"]), 3),
+                "tp_steep": round(float(res["film_tp_steep"]), 3),
+                "val_stretch": round(float(res["film_val_stretch"]), 3),
+                "cn_imp_sig": round(float(res["film_cn_imp_sig"]), 3),
+                "ppp_dxy_sig": round(float(res["film_ppp_dxy_sig"]), 3),
             },
             "channels": {k: round(float(res["channels"][i]), 3) for i, k in enumerate(self.channel_names)},
             "primary_regime": primary,
@@ -1524,7 +1726,7 @@ class EconMoENetV4:
             X_seq = np.asarray(macro_path, dtype=np.float64)
             if X_seq.ndim == 1:
                 X_seq = X_seq[None, :]
-        gate_carry = persistence_lambda * np.array([0.80, 0.55, 0.40, 0.25, 0.75, 0.50, 0.55, 0.45, 0.45], dtype=np.float64)
+        gate_carry = persistence_lambda * np.array([0.80, 0.55, 0.40, 0.25, 0.75, 0.50, 0.55], dtype=np.float64)
         state = np.zeros(len(self.input_names), dtype=np.float64)
         outputs = []
         for yr_idx, x_t in enumerate(X_seq, start=1):
@@ -1538,24 +1740,25 @@ class EconMoENetV4:
 
     def parameter_summary(self) -> dict[str, Any]:
         base_s = self.base.parameter_summary()
-        # Plus 148 pure-theory Macro + Physical Commodity FiLM parameters (0 historically trained)
+        # Plus 242 pure-theory Macro + Global Sovereign Curve + Commodity FiLM parameters (0 historically trained)
         return {
-            "architecture": "EconMoE-Net v4 (Zero-Training 34-Asset Macro + Physical Commodity FiLM)",
+            "architecture": "EconMoE-Net v5 (Zero-Training 7-Input, 86-State Macro + Sovereign Curve + Commodity FiLM)",
             "input_dim": base_s["input_dim"],
             "env_state_dim": len(ENV_STATE_NAMES),
             "channel_neurons": base_s["channel_neurons"],
             "regime_experts": base_s["regime_experts"],
             "output_assets": base_s["output_assets"],
-            "total_theory_parameters": int(base_s["total_theory_parameters"] + 148),
+            "total_theory_parameters": int(base_s["total_theory_parameters"] + 242),
             "historically_trained_parameters": 0,
         }
 
 
-# Backward-compatible alias
-EconMoENetV3 = EconMoENetV4
+# Backward-compatible aliases
+EconMoENetV4 = EconMoENetV5
+EconMoENetV3 = EconMoENetV5
 
 
-# Canonical textbook + realistic forward custom scenarios
+# Canonical textbook + realistic forward custom scenarios (7 pure US macro inputs)
 # Dec 2026 FOMC SEP + SPF + Market Consensus 1-Year Forward Projection (2027 vs late-2026)
 MARKET_CONSENSUS_2027: dict[str, float] = {
     "g_M": 4.8,           # Moderate M2 expansion alongside ~5.3% nominal GDP & restrictive Fed
@@ -1565,8 +1768,6 @@ MARKET_CONSENSUS_2027: dict[str, float] = {
     "d_pi_CPI": -0.75,    # Gradual disinflation: Headline CPI ~3.55% -> ~2.8% (PCE 3.3% -> 2.5-2.7%)
     "d_r_real": -0.15,    # 10Y TIPS real yield stays elevated near ~2.6% (from 2.77%)
     "d_CapEx_GDP": 0.35,  # Ongoing AI data-center, energy grid & defense private CapEx strength
-    "d_US_ECB_Rate": 0.50,# FOMC SEP median higher (~4.6%) vs cautious/dovish ECB
-    "d_US_BOJ_Rate": 0.25,# Fed slight tightening (+0.50) minus gradual BOJ normalization (+0.25)
 }
 MARKET_CONSENSUS_LABEL = "Dec 2026 FOMC SEP / SPF / Market Consensus (2027 1Y Outlook)"
 
@@ -1574,48 +1775,48 @@ SCENARIO_PRESETS_V2: dict[str, dict[str, float]] = {
     "consensus": MARKET_CONSENSUS_2027,
     "neutral": {
         "g_M": 5.5, "g_Y": 2.2, "d_Fiscal_GDP": 0.0, "d_Trade_GDP": 0.0,
-        "d_pi_CPI": 0.0, "d_r_real": 0.0, "d_CapEx_GDP": 0.0, "d_US_ECB_Rate": 0.0, "d_US_BOJ_Rate": 0.0,
+        "d_pi_CPI": 0.0, "d_r_real": 0.0, "d_CapEx_GDP": 0.0,
     },
     "goldilocks": {
         "g_M": 6.0, "g_Y": 2.8, "d_Fiscal_GDP": -0.5, "d_Trade_GDP": -0.2,
-        "d_pi_CPI": -1.2, "d_r_real": -0.5, "d_CapEx_GDP": 0.5, "d_US_ECB_Rate": -0.25, "d_US_BOJ_Rate": -0.25,
+        "d_pi_CPI": -1.2, "d_r_real": -0.5, "d_CapEx_GDP": 0.5,
     },
     "growth_normalization": {
         "g_M": 4.5, "g_Y": 3.5, "d_Fiscal_GDP": -0.5, "d_Trade_GDP": -0.3,
-        "d_pi_CPI": -0.4, "d_r_real": 0.9, "d_CapEx_GDP": 0.7, "d_US_ECB_Rate": 0.75, "d_US_BOJ_Rate": 0.75,
+        "d_pi_CPI": -0.4, "d_r_real": 0.9, "d_CapEx_GDP": 0.7,
     },
     "reflation": {
         "g_M": 9.5, "g_Y": 3.0, "d_Fiscal_GDP": 1.5, "d_Trade_GDP": -0.4,
-        "d_pi_CPI": 1.5, "d_r_real": -0.4, "d_CapEx_GDP": 0.5, "d_US_ECB_Rate": -0.5, "d_US_BOJ_Rate": -0.25,
+        "d_pi_CPI": 1.5, "d_r_real": -0.4, "d_CapEx_GDP": 0.5,
     },
     "hawkish": {
         "g_M": -1.0, "g_Y": 1.8, "d_Fiscal_GDP": -1.5, "d_Trade_GDP": -0.1,
-        "d_pi_CPI": 1.8, "d_r_real": 1.6, "d_CapEx_GDP": 0.0, "d_US_ECB_Rate": 1.25, "d_US_BOJ_Rate": 1.75,
+        "d_pi_CPI": 1.8, "d_r_real": 1.6, "d_CapEx_GDP": 0.0,
     },
     "stagflation": {
         "g_M": 3.5, "g_Y": -0.5, "d_Fiscal_GDP": 0.5, "d_Trade_GDP": 0.2,
-        "d_pi_CPI": 2.4, "d_r_real": 0.7, "d_CapEx_GDP": -0.7, "d_US_ECB_Rate": 0.5, "d_US_BOJ_Rate": 0.5,
+        "d_pi_CPI": 2.4, "d_r_real": 0.7, "d_CapEx_GDP": -0.7,
     },
     "recession": {
         "g_M": 4.5, "g_Y": -2.2, "d_Fiscal_GDP": 3.5, "d_Trade_GDP": 1.0,
-        "d_pi_CPI": -2.2, "d_r_real": -0.7, "d_CapEx_GDP": -1.0, "d_US_ECB_Rate": -0.75, "d_US_BOJ_Rate": -1.25,
+        "d_pi_CPI": -2.2, "d_r_real": -0.7, "d_CapEx_GDP": -1.0,
     },
     "qe_rescue": {
         "g_M": 16.0, "g_Y": 0.5, "d_Fiscal_GDP": 6.0, "d_Trade_GDP": 0.3,
-        "d_pi_CPI": -1.0, "d_r_real": -1.2, "d_CapEx_GDP": -0.2, "d_US_ECB_Rate": -1.25, "d_US_BOJ_Rate": -1.5,
+        "d_pi_CPI": -1.0, "d_r_real": -1.2, "d_CapEx_GDP": -0.2,
     },
     # Custom forward macroeconomic scenarios requested by user
     "ai_capex_boom": {
         "g_M": 6.5, "g_Y": 3.4, "d_Fiscal_GDP": 0.5, "d_Trade_GDP": -0.6,
-        "d_pi_CPI": 0.3, "d_r_real": 0.6, "d_CapEx_GDP": 1.0, "d_US_ECB_Rate": 0.5, "d_US_BOJ_Rate": 0.25,
+        "d_pi_CPI": 0.3, "d_r_real": 0.6, "d_CapEx_GDP": 1.0,
     },
     "tariff_stagflation": {
         "g_M": 4.0, "g_Y": 0.2, "d_Fiscal_GDP": 0.8, "d_Trade_GDP": 0.5,
-        "d_pi_CPI": 2.0, "d_r_real": 0.6, "d_CapEx_GDP": -0.6, "d_US_ECB_Rate": 0.75, "d_US_BOJ_Rate": 0.5,
+        "d_pi_CPI": 2.0, "d_r_real": 0.6, "d_CapEx_GDP": -0.6,
     },
     "soft_landing_cuts": {
         "g_M": 6.5, "g_Y": 2.4, "d_Fiscal_GDP": -0.3, "d_Trade_GDP": -0.2,
-        "d_pi_CPI": -1.1, "d_r_real": -0.75, "d_CapEx_GDP": 0.3, "d_US_ECB_Rate": -0.5, "d_US_BOJ_Rate": -0.75,
+        "d_pi_CPI": -1.1, "d_r_real": -0.75, "d_CapEx_GDP": 0.3,
     },
 }
 
@@ -1822,6 +2023,159 @@ def load_v4_external_states(
     return _read_or_empty(p_eia), _read_or_empty(p_usda), _read_or_empty(p_yf)
 
 
+def _fetch_bis_reer_df() -> pd.DataFrame:
+    """Official BIS WS_EER_csv_col.zip -> monthly Broad Real EER (R, B), strictly lagged +1 month."""
+    try:
+        raw = _fetch_v4_bytes("https://data.bis.org/static/bulk/WS_EER_csv_col.zip", timeout=60)
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+        fname = next(n for n in zf.namelist() if n.endswith(".csv"))
+        df = pd.read_csv(zf.open(fname), low_memory=False)
+        date_cols = [c for c in df.columns if len(c) == 7 and c[4] == "-" and c[:4].isdigit()]
+        freq_col = next((c for c in df.columns if "FREQ" in c.upper()), None)
+        type_col = next((c for c in df.columns if "EER_TYPE" in c.upper()), None)
+        bask_col = next((c for c in df.columns if "EER_BASKET" in c.upper()), None)
+        area_col = next((c for c in df.columns if "REF_AREA" in c.upper()), None)
+        sub = df.copy()
+        if freq_col:
+            sub = sub[sub[freq_col].astype(str).str.startswith("M")]
+        if type_col:
+            sub = sub[sub[type_col].astype(str).str.startswith("R")]
+        if bask_col:
+            sub = sub[sub[bask_col].astype(str).str.startswith("B")]
+        out = {}
+        for code, col_name in [("US", "reer_us"), ("XM", "reer_ea"), ("JP", "reer_jp"), ("SG", "reer_sg")]:
+            row = sub[sub[area_col].astype(str).str.split(":").str[0].str.strip() == code]
+            if row.empty:
+                continue
+            vals = pd.to_numeric(row.iloc[0][date_cols], errors="coerce")
+            idx = pd.to_datetime(date_cols) + pd.offsets.MonthEnd(0)
+            s = pd.Series(vals.to_numpy(dtype=float), index=idx, name=col_name).dropna().sort_index()
+            s.index = s.index + pd.offsets.MonthEnd(1)  # strict +1 month publication lag
+            out[col_name] = s
+        return pd.DataFrame(out).sort_index() if out else pd.DataFrame()
+    except Exception as exc:
+        print(f"  [WARN] BIS REER fetch skipped: {exc}", flush=True)
+        return pd.DataFrame()
+
+
+def _fetch_bis_credit_df() -> pd.DataFrame:
+    """Official BIS WS_TC_csv_col.zip -> Quarterly Private Non-Fin Credit (% GDP), strictly lagged +2Q (6m)."""
+    try:
+        raw = _fetch_v4_bytes("https://data.bis.org/static/bulk/WS_TC_csv_col.zip", timeout=60)
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+        fname = next(n for n in zf.namelist() if n.endswith(".csv"))
+        df = pd.read_csv(zf.open(fname), low_memory=False)
+        q_cols = [c for c in df.columns if len(c) == 7 and "-Q" in c and c[:4].isdigit()]
+        area_col = next((c for c in df.columns if "BORROWERS_CTY" in c.upper() or "REF_AREA" in c.upper()), None)
+        borr_col = next((c for c in df.columns if "TC_BORROWERS" in c.upper()), None)
+        lend_col = next((c for c in df.columns if "TC_LENDERS" in c.upper()), None)
+        unit_col = next((c for c in df.columns if "UNIT_TYPE" in c.upper()), None)
+        adj_col = next((c for c in df.columns if "TC_ADJUST" in c.upper()), None)
+        sub = df.copy()
+        if borr_col:
+            sub = sub[sub[borr_col].astype(str).str.split(":").str[0].str.strip() == "P"]
+        if lend_col:
+            sub = sub[sub[lend_col].astype(str).str.split(":").str[0].str.strip() == "A"]
+        if unit_col:
+            sub = sub[sub[unit_col].astype(str).str.split(":").str[0].str.strip() == "770"]
+        if adj_col:
+            sub = sub[sub[adj_col].astype(str).str.split(":").str[0].str.strip() == "A"]
+
+        def _q_end(qstr: str) -> pd.Timestamp:
+            return pd.Timestamp(int(qstr[:4]), int(qstr[-1]) * 3, 1) + pd.offsets.MonthEnd(0)
+
+        out = {}
+        for code, col_name in [("CN", "bis_credit_gdp_cn"), ("US", "bis_credit_gdp_us")]:
+            row = sub[sub[area_col].astype(str).str.split(":").str[0].str.strip() == code]
+            if row.empty:
+                continue
+            vals = pd.to_numeric(row.iloc[0][q_cols], errors="coerce")
+            idx = pd.DatetimeIndex([_q_end(q) for q in q_cols])
+            s = pd.Series(vals.to_numpy(dtype=float), index=idx, name=col_name).dropna().sort_index()
+            s.index = s.index + pd.offsets.MonthEnd(6)  # strict +2 quarter publication lag
+            out[col_name] = s
+        return pd.DataFrame(out).sort_index() if out else pd.DataFrame()
+    except Exception as exc:
+        print(f"  [WARN] BIS Credit fetch skipped: {exc}", flush=True)
+        return pd.DataFrame()
+
+
+def _fetch_chicago_nfci_df() -> pd.DataFrame:
+    """Official Chicago Fed Weekly NFCI & Credit Subindex CSV."""
+    try:
+        raw = _fetch_v4_bytes("https://www.chicagofed.org/-/media/publications/nfci/nfci-data-series-csv.csv", timeout=30)
+        df = pd.read_csv(io.BytesIO(raw))
+        date_c = df.columns[0]
+        df[date_c] = pd.to_datetime(df[date_c], errors="coerce")
+        df = df.dropna(subset=[date_c]).set_index(date_c).sort_index()
+        keep = [c for c in ("NFCI", "ANFCI", "Credit", "Risk", "Leverage") if c in df.columns]
+        return df[keep].apply(pd.to_numeric, errors="coerce")
+    except Exception as exc:
+        print(f"  [WARN] Chicago Fed NFCI fetch skipped: {exc}", flush=True)
+        return pd.DataFrame()
+
+
+def _fetch_commodity_fx_df() -> pd.DataFrame:
+    """Yahoo Finance commodity-producer currencies: USD/BRL (BRL=X), AUD/USD (AUDUSD=X), USD/CLP (CLP=X)."""
+    import yfinance as yf  # local lazy import
+
+    smap = {}
+    for col, tk in [("fx_usdbrl", "BRL=X"), ("fx_audusd", "AUDUSD=X"), ("fx_usdclp", "CLP=X")]:
+        try:
+            h = yf.Ticker(tk).history(period="max", auto_adjust=True)
+            if not h.empty and "Close" in h.columns:
+                s = h["Close"].dropna()
+                s.index = pd.to_datetime(s.index).tz_localize(None).normalize()
+                s = s[~s.index.duplicated(keep="last")]
+                smap[col] = s
+        except Exception as exc:
+            print(f"  [WARN] Yahoo v5 FX {tk} skipped: {exc}", flush=True)
+    return pd.DataFrame(smap).sort_index() if smap else pd.DataFrame()
+
+
+def load_v5_external_states(
+    out_dir: Path,
+    skip_v4_fetch: bool = False,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """
+    Load or refresh v5 official external states (zero API keys):
+      BIS Monthly Broad REER (+1m lag), BIS Quarterly China/US Credit (+2Q lag),
+      Chicago Fed Weekly NFCI & Credit, Yahoo Finance Commodity-Producer FX (BRL, AUD, CLP).
+    """
+    cache_dir = out_dir / "v5_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    p_reer = cache_dir / "bis_reer_monthly.csv"
+    p_cred = cache_dir / "bis_credit_quarterly.csv"
+    p_nfci = cache_dir / "chicago_nfci_weekly.csv"
+    p_cfx = cache_dir / "commodity_fx_daily.csv"
+
+    def _is_fresh(p: Path) -> bool:
+        return p.exists() and p.stat().st_size > 200 and (time.time() - p.stat().st_mtime) < 20 * 3600
+
+    need_fetch = (not skip_v4_fetch) and not (_is_fresh(p_reer) and _is_fresh(p_cred) and _is_fresh(p_nfci) and _is_fresh(p_cfx))
+    if need_fetch:
+        print("  Refreshing live v5 external states (BIS REER, BIS Credit, Chicago Fed NFCI, Yahoo Producer FX)...", flush=True)
+        reer_df = _fetch_bis_reer_df()
+        if not reer_df.empty:
+            reer_df.to_csv(p_reer)
+        cred_df = _fetch_bis_credit_df()
+        if not cred_df.empty:
+            cred_df.to_csv(p_cred)
+        nfci_df = _fetch_chicago_nfci_df()
+        if not nfci_df.empty:
+            nfci_df.to_csv(p_nfci)
+        cfx_df = _fetch_commodity_fx_df()
+        if not cfx_df.empty:
+            cfx_df.to_csv(p_cfx)
+
+    def _read_or_empty(p: Path) -> pd.DataFrame:
+        if p.exists() and p.stat().st_size > 20:
+            return pd.read_csv(p, index_col=0, parse_dates=True).sort_index()
+        return pd.DataFrame()
+
+    return _read_or_empty(p_reer), _read_or_empty(p_cred), _read_or_empty(p_nfci), _read_or_empty(p_cfx)
+
+
 def build_env_state_panel(
     pre_df: pd.DataFrame,
     rat_df: pd.DataFrame,
@@ -1830,8 +2184,12 @@ def build_env_state_panel(
     eia_df: pd.DataFrame | None = None,
     usda_df: pd.DataFrame | None = None,
     yf_df: pd.DataFrame | None = None,
+    reer_df: pd.DataFrame | None = None,
+    cred_df: pd.DataFrame | None = None,
+    nfci_df: pd.DataFrame | None = None,
+    cfx_df: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, dict[str, float]]:
-    """Build strictly causal 49-state Macro + Commodity Environment State panel s_t + latest snapshot."""
+    """Build strictly causal 86-state Macro + Sovereign Curve + Commodity Environment State panel s_t + latest snapshot."""
     m_pre = pre_df.resample("ME").last()
     m_rat = rat_df.resample("ME").last()
     m_ml = ml_df.resample("ME").last()
@@ -1987,6 +2345,94 @@ def build_env_state_panel(
         bw_z = (bw - bw.rolling(252, min_periods=63).mean()) / bw.rolling(252, min_periods=63).std().replace(0, np.nan)
         env["z252_brent_wti"] = bw_z.resample("ME").last().reindex(env.index)
 
+    # --- Block E1: BIS Monthly Broad REER (% dev vs strictly causal 10Y trailing mean, +1m lagged) ---
+    if reer_df is not None and not reer_df.empty:
+        for src, dst in [
+            ("reer_us", "reer_dev_us"),
+            ("reer_ea", "reer_dev_ea"),
+            ("reer_jp", "reer_dev_jp"),
+            ("reer_sg", "reer_dev_sg"),
+        ]:
+            if src in reer_df.columns:
+                s = pd.to_numeric(reer_df[src], errors="coerce").dropna()
+                ma10 = s.rolling(120, min_periods=36).mean()
+                env[dst] = (((s / ma10) - 1.0) * 100.0).reindex(env.index, method="ffill")
+
+    # --- Block E2: Domar Debt Sustainability & Term-Premium Saturation ---
+    if "US Nominal GDP (GDP, B USD)" in m_pre.columns:
+        gdp_nom = pd.to_numeric(m_pre["US Nominal GDP (GDP, B USD)"], errors="coerce")
+        env["g_nom_trail"] = np.log(gdp_nom / gdp_nom.shift(12)) * 100.0
+    if "US 10Y Yield (pct)" in m_pre.columns and "US 3M Yield (pct)" in m_pre.columns:
+        env["curve_10y_3m"] = pd.to_numeric(m_pre["US 10Y Yield (pct)"], errors="coerce") - pd.to_numeric(m_pre["US 3M Yield (pct)"], errors="coerce")
+    if "US 30Y Yield (pct)" in m_pre.columns and "US 10Y Yield (pct)" in m_pre.columns:
+        env["curve_30y_10y"] = pd.to_numeric(m_pre["US 30Y Yield (pct)"], errors="coerce") - pd.to_numeric(m_pre["US 10Y Yield (pct)"], errors="coerce")
+
+    # --- Block E4: Causal 10Y-Detrended Buffett Indicator: ln(S&P 500 / US Nominal GDP) ---
+    if "S&P 500" in m_pre.columns and "US Nominal GDP (GDP, B USD)" in m_pre.columns:
+        spx_m = pd.to_numeric(m_pre["S&P 500"], errors="coerce")
+        gdp_nom = pd.to_numeric(m_pre["US Nominal GDP (GDP, B USD)"], errors="coerce")
+        log_sg = np.log((spx_m / gdp_nom).where((spx_m > 0) & (gdp_nom > 0)))
+        mu_b = log_sg.rolling(120, min_periods=24).mean()
+        sd_b = log_sg.rolling(120, min_periods=24).std().replace(0, np.nan)
+        env["z10y_spx_gdp"] = ((log_sg - mu_b) / sd_b).clip(-4.0, 4.0)
+
+    # --- Block E5: BIS China Credit Impulse (strictly lagged +2Q) + China 10Y-2Y Curve ---
+    if cred_df is not None and not cred_df.empty and "bis_credit_gdp_cn" in cred_df.columns:
+        cn_c = pd.to_numeric(cred_df["bis_credit_gdp_cn"], errors="coerce").dropna()
+        d4 = cn_c - cn_c.shift(4)
+        env["cn_credit_impulse"] = (d4 - d4.shift(4)).reindex(env.index, method="ffill")
+    if "China 10Y Yield (pct)" in m_pre.columns and "China 2Y Yield (pct)" in m_pre.columns:
+        env["cn_curve_10y_2y"] = pd.to_numeric(m_pre["China 10Y Yield (pct)"], errors="coerce") - pd.to_numeric(m_pre["China 2Y Yield (pct)"], errors="coerce")
+
+    # --- Block E6: Chicago Fed Weekly NFCI & Credit Subindex ---
+    if nfci_df is not None and not nfci_df.empty:
+        nfci_m = nfci_df.resample("ME").last()
+        if "NFCI" in nfci_m.columns:
+            env["nfci_level"] = pd.to_numeric(nfci_m["NFCI"], errors="coerce").reindex(env.index, method="ffill")
+        if "Credit" in nfci_m.columns:
+            env["nfci_credit"] = pd.to_numeric(nfci_m["Credit"], errors="coerce").reindex(env.index, method="ffill")
+
+    # --- Block E7A: Commodity 10Y Real Marginal Cost Curves (ln(P_c / US_CPI) 10Y Z-scores) ---
+    for env_col, asset_col, _ in COMMODITY_REAL_COST_MAP:
+        if asset_col in m_pre.columns:
+            p = pd.to_numeric(m_pre[asset_col], errors="coerce")
+            log_real = np.log((p / cpi).where((p > 0) & (cpi > 0)))
+            rm = log_real.rolling(120, min_periods=18).mean()
+            rs = log_real.rolling(120, min_periods=18).std().replace(0, np.nan)
+            env[env_col] = ((log_real - rm) / rs).clip(-4.0, 4.0)
+
+    # --- Block E7B: Producer-Currency Cost Pass-Through (BRL, CLP, AUD vs 3Y causal mean) ---
+    if cfx_df is not None and not cfx_df.empty:
+        cfx_m = cfx_df.resample("ME").last()
+        if "fx_usdbrl" in cfx_m.columns:
+            lp = np.log(pd.to_numeric(cfx_m["fx_usdbrl"], errors="coerce").where(lambda s: s > 0))
+            env["fx_dev_usdbrl"] = ((lp - lp.rolling(36, min_periods=12).mean()) * 100.0).reindex(env.index, method="ffill")
+        if "fx_usdclp" in cfx_m.columns:
+            lp = np.log(pd.to_numeric(cfx_m["fx_usdclp"], errors="coerce").where(lambda s: s > 0))
+            env["fx_dev_usdclp"] = ((lp - lp.rolling(36, min_periods=12).mean()) * 100.0).reindex(env.index, method="ffill")
+        if "fx_audusd" in cfx_m.columns:
+            lp = np.log((1.0 / pd.to_numeric(cfx_m["fx_audusd"], errors="coerce")).where(lambda s: s > 0))
+            env["fx_dev_usdaud"] = ((lp - lp.rolling(36, min_periods=12).mean()) * 100.0).reindex(env.index, method="ffill")
+
+    # --- Block E8: International 7-Country Sovereign Yield Curves & 2Y Carry ---
+    for dst, c10, c2 in [
+        ("ea_curve_10y_2y", "EA 10Y Yield (pct)", "EA 2Y Yield (pct)"),
+        ("uk_curve_10y_2y", "UK 10Y Yield (pct)", "UK 2Y Yield (pct)"),
+        ("jp_curve_10y_2y", "JP 10Y Yield (pct)", "JP 2Y Yield (pct)"),
+        ("sg_curve_10y_2y", "SG 10Y Yield (pct)", "SG 2Y Yield (pct)"),
+    ]:
+        if c10 in m_pre.columns and c2 in m_pre.columns:
+            env[dst] = pd.to_numeric(m_pre[c10], errors="coerce") - pd.to_numeric(m_pre[c2], errors="coerce")
+    if "US 2Y Yield (pct)" in m_pre.columns:
+        us2 = pd.to_numeric(m_pre["US 2Y Yield (pct)"], errors="coerce")
+        for dst, cf in [
+            ("spread_2y_us_ea", "EA 2Y Yield (pct)"),
+            ("spread_2y_us_jp", "JP 2Y Yield (pct)"),
+            ("spread_2y_us_sg", "SG 2Y Yield (pct)"),
+        ]:
+            if cf in m_pre.columns:
+                env[dst] = us2 - pd.to_numeric(m_pre[cf], errors="coerce")
+
     for i, col in enumerate(ENV_STATE_NAMES):
         if col not in env.columns:
             env[col] = ENV_NEUTRAL[i]
@@ -2001,7 +2447,7 @@ def build_env_state_panel(
 
 def build_1y_panel_v2(pre_df: pd.DataFrame, rat_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, float], pd.Timestamp]:
     """
-    Build monthly-indexed 1-year (12-month) panel for all 9 v2 macro inputs and 24 major assets.
+    Build monthly-indexed 1-year (12-month) panel for all 7 pure US macro inputs and 34 major assets.
     Returns: (X_realized_1y, X_trailing_1y, Y_realized_1y, latest_trailing_macro_dict, latest_date)
     """
     m_pre = pre_df.resample("ME").last()
@@ -2012,10 +2458,6 @@ def build_1y_panel_v2(pre_df: pd.DataFrame, rat_df: pd.DataFrame) -> tuple[pd.Da
     cpi = m_pre["US CPI (CPIAUCSL, Index)"]
     dfii10 = m_pre["US 10Y TIPS Real Yield (DFII10, pct)"]
 
-    fed = m_pre["Fed Funds Rate (pct)"]
-    ecb = m_pre["ECB Deposit Rate (pct)"]
-    boj = m_pre["BOJ Policy Rate (pct)"]
-
     fiscal_gdp = m_rat["US_Fiscal_Deficit_TTM_Pct_GDP"]
     trade_gdp = m_rat["US_Trade_Balance_Pct_GDP"]
     capex_gdp = m_rat["US_CapEx_Pct_GDP"]
@@ -2023,9 +2465,6 @@ def build_1y_panel_v2(pre_df: pd.DataFrame, rat_df: pd.DataFrame) -> tuple[pd.Da
     g_m_yoy = np.log(m2 / m2.shift(12)) * 100.0
     g_y_yoy = np.log(gdpc1 / gdpc1.shift(12)) * 100.0
     pi_cpi_yoy = np.log(cpi / cpi.shift(12)) * 100.0
-
-    us_ecb = fed - ecb
-    us_boj = fed - boj
 
     trail = pd.DataFrame(index=m_pre.index)
     trail["g_M"] = g_m_yoy
@@ -2035,8 +2474,6 @@ def build_1y_panel_v2(pre_df: pd.DataFrame, rat_df: pd.DataFrame) -> tuple[pd.Da
     trail["d_pi_CPI"] = pi_cpi_yoy - pi_cpi_yoy.shift(12)
     trail["d_r_real"] = dfii10 - dfii10.shift(12)
     trail["d_CapEx_GDP"] = capex_gdp - capex_gdp.shift(12)
-    trail["d_US_ECB_Rate"] = us_ecb - us_ecb.shift(12)
-    trail["d_US_BOJ_Rate"] = us_boj - us_boj.shift(12)
 
     # Latest trailing 1Y macro snapshot as of last month in Agent 2
     latest_dt = trail.index[-1]
@@ -2297,28 +2734,28 @@ def build_executive_summary_tab(
     ft = live_diag["film_telemetry"]
 
     rows: list[list[Any]] = [
-        ["SECTION 1: AGENT 7 — ECONMOE-NET V4 ZERO-TRAINING 34-ASSET MACRO + COMMODITY FiLM NETWORK (RUN METADATA)"],
+        ["SECTION 1: AGENT 7 — ECONMOE-NET V5 ZERO-TRAINING 7-INPUT, 86-STATE MACRO + CURVE + COMMODITY FiLM NETWORK (RUN METADATA)"],
         ["Metric", "Value", "Details / Economic Methodology", "Status"],
-        ["Agent Role", "Agent 7: EconMoE-Net v4 (34-Asset Macro + Physical Commodity FiLM Net)", "9 expected 1Y macro inputs + 49 observable macro/commodity states (NOAA omitted) -> 6 channels -> 7 regimes -> 34 major global assets (15 commodities)", "Active"],
-        ["Zero-Training Guarantee", f"{pinfo['historically_trained_parameters']} historically trained params ({pinfo['total_theory_parameters']} theory params)", "Pure macro & commodity first principles: Bond Convexity, FTPL, Credit/VIX/MOVE Stress, Phillips Slack, Cobweb Storage (EIA/USDA), Futures Curve Expectations, Crack/Crush/Acreage Arbitrage", "Verified"],
-        ["Agent 2 + v4 Feeds", agent2_id or "Local Agent 2 CSV", "Preprocessed_Data (34 assets, 17 FRED macro/env series) + EIA Weekly Inventories & Trade + USDA Global Stocks-to-Use + Yahoo Curve/VIX/MOVE", "Verified"],
-        ["Agent 7 Output Sheet", dest_id, "7 formatted tabs + 13 heatmap color scales + 8 native embedded charts + JSON feed", "Published"],
+        ["Agent Role", "Agent 7: EconMoE-Net v5 (7-Input, 86-State Macro + Curve + Commodity FiLM Net)", "7 pure US expected 1Y macro inputs + 86 observable macro/curve/FX/commodity states -> 6 channels -> 7 regimes -> 34 major global assets", "Active"],
+        ["Zero-Training Guarantee", f"{pinfo['historically_trained_parameters']} historically trained params ({pinfo['total_theory_parameters']} theory params)", "Pure first principles: Bond Convexity, Domar FTPL & Term-Premium, Convex AS / Okun, Buffett Valuation, BIS REER PPP, China Credit Impulse, 7-Country Yield Curves, NFCI FinAccel, EIA/USDA Cobweb, Real Cost Floors, Producer FX", "Verified"],
+        ["Agent 2 + v5 Feeds", agent2_id or "Local Agent 2 CSV", "Preprocessed_Data (34 assets, 17 FRED series, 7-country sovereign curves) + EIA + USDA PSD + Yahoo Roll/Stress/ProducerFX + BIS REER + BIS Credit + Chicago Fed NFCI", "Verified"],
+        ["Agent 7 Output Sheet", dest_id, "7 formatted tabs + heatmap color scales + 8 native embedded charts + JSON feed", "Published"],
         ["Latest Macro Date", str(latest_dt.date()), f"Backtest sample: {sf['n_windows']} rolling 1Y windows ({sf['start_date']} -> {sf['end_date']}) & {sa['n_windows']} independent annual episodes", "Clean"],
         [""],
-        ["SECTION 2: LIVE MACRO REGIME DIAGNOSIS, MACRO/COMMODITY ENV STATE (s_t) & BLIND BACKTEST SCORECARD"],
+        ["SECTION 2: LIVE MACRO REGIME DIAGNOSIS, 86-STATE ENV TELEMETRY (s_t) & BLIND BACKTEST SCORECARD"],
         ["Metric", "Value", "Details / Interpretation", "Status"],
         ["Live Trailing 1Y Regime", f"{live_diag['primary_regime']} ({live_diag['primary_prob_pct']}%)", f"Secondary: {live_diag['secondary_regime']} ({live_diag['secondary_prob_pct']}%) | Confidence={live_diag['regime_confidence']:.2f}", "Live"],
         ["Market Consensus (2027 1Y)", f"{consensus_diag['primary_regime']} ({consensus_diag['primary_prob_pct']}%)", f"{MARKET_CONSENSUS_LABEL} | Secondary: {consensus_diag['secondary_regime']} ({consensus_diag['secondary_prob_pct']}%)", "Consensus"],
-        ["Stage-1 Taylor-Curve Auto (Causal)", f"{taylor_diag['primary_regime']} ({taylor_diag['primary_prob_pct']}%)", f"Zero-training Taylor Rule + Yield Curve causal 1Y forecast | Secondary: {taylor_diag['secondary_regime']} ({taylor_diag['secondary_prob_pct']}%)", "Causal"],
-        ["Dampened 1Y Forward Baseline", f"{damp_diag['primary_regime']} ({damp_diag['primary_prob_pct']}%)", f"0.35x mean-reverting baseline + live v4 FiLM env state | Secondary: {damp_diag['secondary_regime']} ({damp_diag['secondary_prob_pct']}%)", "Forecast"],
-        ["Macro Env State (s_t) & FiLM", f"TLT Dur={ft['dur_tlt_gain']:.2f}x | FiscalDom={ft['fiscal_dom']:.2f} | RiskDisc={ft['risk_discount']:+.2f} | MOVE={env['move_level']:.0f} | VIX={env['vix_level']:.1f}", f"y10Y={env['y10y_level']:.2f}%, rReal={env['r_real_level']:.2f}%, BEI={env['breakeven_10y']:.2f}%, Debt/GDP={env['debt_to_gdp']:.1f}%, U={env['unrate']:.1f}%, HY_OAS={env['hy_oas']:.2f}%, TradePulse={ft['trade_pulse']:+.2f}", "FiLM v4"],
-        ["Commodity Storage & Curve State", f"Energy Inv={ft['avg_energy_inv_dev']:+.1f}% | Agri STU={ft['avg_agri_stu_dev']:+.1f}pp | Avg Roll={ft['avg_comm_roll']:+.1f}%", f"Crude={env['inv_dev_crude']:+.1f}%, Gas={env['inv_dev_gasoline']:+.1f}%, ULSD={env['inv_dev_distillate']:+.1f}%, NatGas={env['inv_dev_natgas']:+.1f}% | CornSTU={env['stu_dev_corn']:+.1f}, SoySTU={env['stu_dev_soybeans']:+.1f}, WheatSTU={env['stu_dev_wheat']:+.1f}", "Physical v4"],
-        ["Oracle 1Y Accuracy (All 34 Assets, v4)", f"Hit={sf['avg_hit_rate_all24_pct']:.1f}% | r={sf['avg_pearson_r_all24']:+.3f} | Rank IC={sf['mean_cross_sec_rank_ic']:+.4f}", f"HAC t={sf['rank_ic_hac_tstat']:+.2f} | TopQ-BotQ Spread={sf['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sf['ls_win_rate_pct']:.1f}%) | MAE={sf['avg_mae_tradable21_pct']:.2f}%", "Backtest"],
+        ["Stage-1 FinAccel Auto (Causal)", f"{taylor_diag['primary_regime']} ({taylor_diag['primary_prob_pct']}%)", f"Zero-training Taylor + Estrella-Mishkin (10Y-3M/2Y) + NFCI Financial Accelerator causal 7-input forecast | 2nd: {taylor_diag['secondary_regime']} ({taylor_diag['secondary_prob_pct']}%)", "Causal"],
+        ["Dampened 1Y Forward Baseline", f"{damp_diag['primary_regime']} ({damp_diag['primary_prob_pct']}%)", f"0.35x mean-reverting baseline + live v5 86-state FiLM env | Secondary: {damp_diag['secondary_regime']} ({damp_diag['secondary_prob_pct']}%)", "Forecast"],
+        ["Macro & Curve Env State (s_t)", f"TLT Dur={ft['dur_tlt_gain']:.2f}x | Domar={ft['domar_gate']:.2f} | AS_Tight={ft['as_tightness']:.2f} | BuffettZ={env['z10y_spx_gdp']:+.2f} | NFCI={env['nfci_level']:+.2f}", f"y10Y={env['y10y_level']:.2f}%, gNom={env['g_nom_trail']:.2f}%, 10Y-3M={env['curve_10y_3m']:+.2f}, Debt/GDP={env['debt_to_gdp']:.1f}%, U={env['unrate']:.1f}%, REER_US={env['reer_dev_us']:+.1f}%, REER_JP={env['reer_dev_jp']:+.1f}%, CN_Imp={env['cn_credit_impulse']:+.1f}pp", "FiLM v5"],
+        ["Commodity Storage & Curve State", f"Energy Inv={ft['avg_energy_inv_dev']:+.1f}% | Agri STU={ft['avg_agri_stu_dev']:+.1f}pp | Avg Roll={ft['avg_comm_roll']:+.1f}%", f"Crude={env['inv_dev_crude']:+.1f}%, NatGas={env['inv_dev_natgas']:+.1f}%, CornSTU={env['stu_dev_corn']:+.1f} | USDBRL={env['fx_dev_usdbrl']:+.1f}%, USDCLP={env['fx_dev_usdclp']:+.1f}%, EA/JP/CN 10-2={env['ea_curve_10y_2y']:+.2f}/{env['jp_curve_10y_2y']:+.2f}/{env['cn_curve_10y_2y']:+.2f}", "Physical v5"],
+        ["Oracle 1Y Accuracy (All 34 Assets, v5)", f"Hit={sf['avg_hit_rate_all24_pct']:.1f}% | r={sf['avg_pearson_r_all24']:+.3f} | Rank IC={sf['mean_cross_sec_rank_ic']:+.4f}", f"HAC t={sf['rank_ic_hac_tstat']:+.2f} | TopQ-BotQ Spread={sf['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sf['ls_win_rate_pct']:.1f}%) | MAE={sf['avg_mae_tradable21_pct']:.2f}%", "Backtest"],
         ["Independent Annual (19 Non-Overlapping)", f"Hit={sa['avg_hit_rate_all24_pct']:.1f}% | r={sa['avg_pearson_r_all24']:+.3f} | Rank IC={sa['mean_cross_sec_rank_ic']:+.4f}", f"t={sa['rank_ic_hac_tstat']:+.2f} | TopQ-BotQ Spread={sa['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sa['ls_win_rate_pct']:.1f}%) | Zero overlap autocorrelation", "Backtest"],
-        ["Matched OOS vs Data-Trained OLS (34 Assets)", f"EconMoE v4 (0-Trained): r={so3['avg_pearson_r_all24']:+.3f}, IC={so3['mean_cross_sec_rank_ic']:+.4f}", f"vs Historical OLS (340 fitted params): r={so_ols['avg_pearson_r_all24']:+.3f}, IC={so_ols['mean_cross_sec_rank_ic']:+.4f}, Spread={so3['mean_ls_spread_1y_pct']:+.1f}% vs {so_ols['mean_ls_spread_1y_pct']:+.1f}%", "Outperforms"],
-        ["Strictly Causal Forward (Zero Future Macro)", f"Hit={sc['avg_hit_rate_all24_pct']:.1f}% | r={sc['avg_pearson_r_all24']:+.3f} | Rank IC={sc['mean_cross_sec_rank_ic']:+.4f} (t={sc['rank_ic_hac_tstat']:+.2f})", f"v4 49-State FiLM ONLY (zero future macro): TopQ-BotQ={sc['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sc['ls_win_rate_pct']:.1f}%)", "Causal"],
+        ["Matched OOS vs Data-Trained OLS (34 Assets)", f"EconMoE v5 (0-Trained): r={so3['avg_pearson_r_all24']:+.3f}, IC={so3['mean_cross_sec_rank_ic']:+.4f}", f"vs Historical OLS (272 fitted params): r={so_ols['avg_pearson_r_all24']:+.3f}, IC={so_ols['mean_cross_sec_rank_ic']:+.4f}, Spread={so3['mean_ls_spread_1y_pct']:+.1f}% vs {so_ols['mean_ls_spread_1y_pct']:+.1f}%", "Outperforms"],
+        ["Strictly Causal Forward (Zero Future Macro)", f"Hit={sc['avg_hit_rate_all24_pct']:.1f}% | r={sc['avg_pearson_r_all24']:+.3f} | Rank IC={sc['mean_cross_sec_rank_ic']:+.4f} (t={sc['rank_ic_hac_tstat']:+.2f})", f"v5 86-State FiLM ONLY (zero future macro): TopQ-BotQ={sc['mean_ls_spread_1y_pct']:+.2f}%/yr (Win={sc['ls_win_rate_pct']:.1f}%)", "Causal"],
         [""],
-        ["SECTION 3: CURRENT 1-YEAR MAJOR ASSET EXPECTATIONS (34 ASSETS: CONSENSUS 2027, TAYLOR AUTO, DAMPENED & LIVE)"],
+        ["SECTION 3: CURRENT 1-YEAR MAJOR ASSET EXPECTATIONS (34 ASSETS: CONSENSUS 2027, FINACCEL AUTO, DAMPENED & LIVE)"],
         ["Rank", "Asset", "Asset_Class", "Unit", "Consensus_2027_1Y", "Taylor_Auto_1Y", "Dampened_Fwd_1Y", "Live_Cont_1Y", "Env_Carry_FiLM", "Oracle_Hit_Pct", "Oracle_Corr_r", "Tactical_Stance"],
     ]
 
@@ -2413,11 +2850,15 @@ def build_scenario_matrix_tab(
         ["EIA Energy Stocks vs 5Y Avg (%)", f"Crude={latest_env['inv_dev_crude']:+.1f}% | Gas={latest_env['inv_dev_gasoline']:+.1f}% | ULSD={latest_env['inv_dev_distillate']:+.1f}% | NG={latest_env['inv_dev_natgas']:+.1f}%", "0.0% (5Y norm)", "Kaldor-Ezekiel 12M Cobweb Supply-Response + Stockout Convexity FiLM"],
         ["USDA Global Stocks-to-Use Dev (pp)", f"Corn={latest_env['stu_dev_corn']:+.1f} | Wheat={latest_env['stu_dev_wheat']:+.1f} | Soy={latest_env['stu_dev_soybeans']:+.1f} | Coffee={latest_env['stu_dev_coffee']:+.1f} | Sugar={latest_env['stu_dev_sugar']:+.1f}", "0.0pp (5Y norm)", "Strictly lagged global grain/oilseed/softs inventory cycle (zero look-ahead)"],
         ["Futures Roll Yield & Spreads", f"WTI={latest_env['roll_wti']*100:+.1f}% | NG={latest_env['roll_natgas']*100:+.1f}% | CrackZ={latest_env['z252_crack_321']:+.2f} | CrushZ={latest_env['z252_soy_crush']:+.2f} | Soy/CornZ={latest_env['z252_soy_corn']:+.2f}", "0.0% / 0.0s", "Futures Expectations Hypothesis (-RollYield) + Crack/Crush/Acreage Arbitrage"],
+        ["BIS REER Dev vs 10Y (%) [E1]", f"US={latest_env['reer_dev_us']:+.1f}% | EA={latest_env['reer_dev_ea']:+.1f}% | JP={latest_env['reer_dev_jp']:+.1f}% | SG={latest_env['reer_dev_sg']:+.1f}%", "0.0% (10Y PPP)", f"Rogoff PPP Mean Reversion + Dornbusch Overshooting Damping (PPP_DXY={ft['ppp_dxy_sig']:+.2f})"],
+        ["Domar Gate & Term Premium [E2/E3]", f"gNom={latest_env['g_nom_trail']:.2f}% | 10Y-3M={latest_env['curve_10y_3m']:+.2f} | 30Y-10Y={latest_env['curve_30y_10y']:+.2f}", "4.5% / +1.0 / +0.45", f"Domar Gate={ft['domar_gate']:.2f} | TP_Steep={ft['tp_steep']:+.2f} | Convex AS Tightness={ft['as_tightness']:.2f}"],
+        ["Buffett Z, China Imp & NFCI [E4-E6]", f"BuffettZ={latest_env['z10y_spx_gdp']:+.2f}s | CN_Imp={latest_env['cn_credit_impulse']:+.1f}pp | NFCI={latest_env['nfci_level']:+.2f} (Cred={latest_env['nfci_credit']:+.2f})", "0.0s / 0.0pp / -0.25", f"ValStretch={ft['val_stretch']:+.2f} | CN_ImpSig={ft['cn_imp_sig']:+.2f} | Financial Accelerator Stage-1 Gate"],
+        ["7-Country Curves & Prod FX [E7/E8]", f"10-2 EA={latest_env['ea_curve_10y_2y']:+.2f} UK={latest_env['uk_curve_10y_2y']:+.2f} JP={latest_env['jp_curve_10y_2y']:+.2f} SG={latest_env['sg_curve_10y_2y']:+.2f} CN={latest_env['cn_curve_10y_2y']:+.2f}", "+0.55 to +0.75", f"2Y US-EA={latest_env['spread_2y_us_ea']:+.2f}, US-JP={latest_env['spread_2y_us_jp']:+.2f} | BRL={latest_env['fx_dev_usdbrl']:+.1f}%, CLP={latest_env['fx_dev_usdclp']:+.1f}%"],
         [""],
-        ["SECTION 2: SCENARIO MACRO INPUTS & INFERRED REGIME DIAGNOSIS (13 SCENARIOS WITH LIVE v4 FiLM ENV STATE)"],
+        ["SECTION 2: SCENARIO MACRO INPUTS & INFERRED REGIME DIAGNOSIS (13 SCENARIOS WITH LIVE v5 86-STATE FiLM, 7 PURE US INPUTS)"],
         [
             "Scenario", "Description", "g_M", "g_Y", "d_Fiscal", "d_Trade", "d_pi_CPI", "d_r_real",
-            "d_CapEx", "d_US_ECB", "d_US_BOJ", "Primary_Regime", "Primary_Prob_Pct", "Secondary_Regime", "Confidence",
+            "d_CapEx", "Primary_Regime", "Primary_Prob_Pct", "Secondary_Regime", "Confidence",
         ],
     ]
     for key, label, _ in scenario_order:
@@ -2428,7 +2869,7 @@ def build_scenario_matrix_tab(
                 key, label,
                 round(inp["g_M"], 2), round(inp["g_Y"], 2), round(inp["d_Fiscal_GDP"], 2),
                 round(inp["d_Trade_GDP"], 2), round(inp["d_pi_CPI"], 2), round(inp["d_r_real"], 2),
-                round(inp["d_CapEx_GDP"], 2), round(inp["d_US_ECB_Rate"], 2), round(inp["d_US_BOJ_Rate"], 2),
+                round(inp["d_CapEx_GDP"], 2),
                 d["primary_regime"], d["primary_prob_pct"], d["secondary_regime"], d["regime_confidence"],
             ]
         )
@@ -2544,7 +2985,7 @@ def build_benchmarks_tab(
             ]
         )
     rows.append([""])
-    rows.append(["SECTION 2: PER-ASSET ORACLE 1-YEAR BACKTEST ACCURACY (ECONMOE-NET V4 MACRO + COMMODITY FiLM, 34 ASSETS, 0 TRAINED PARAMS)"])
+    rows.append(["SECTION 2: PER-ASSET ORACLE 1-YEAR BACKTEST ACCURACY (ECONMOE-NET V5 7-INPUT 86-STATE FiLM, 34 ASSETS, 0 TRAINED PARAMS)"])
     cols = [
         "Asset", "Asset_Class", "Unit", "N_Windows", "Hit_Rate_Pct", "Excess_Dir_Hit_Pct",
         "Pearson_r", "Spearman_rho", "MAE", "RMSE", "OOS_R2_vs_EqPrior", "Mean_Pred", "Mean_Actual",
@@ -2586,8 +3027,8 @@ def build_visual_dashboard_sheet(
     grid: list[list[Any]] = [["" for _ in range(54)] for _ in range(total_rows)]
 
     # Banner & Layout Index (Cols A..T)
-    grid[0][0] = "AGENT 7: ECONMOE-NET V4 (34-ASSET MACRO + COMMODITY FiLM) — ZERO-TRAINING VISUAL DASHBOARD (8 NATIVE CHARTS)"
-    grid[1][0] = "Chart Gallery Layout (Cols A-T): Charts 1-2 Consensus/Taylor/Live & Historical Regimes | Charts 3-4 31-Asset Forecasts & 34-Asset Accuracy | Charts 5-6 v4 vs v3 vs OLS & Rank IC | Charts 7-8 TLT & USDJPY/10Y Tracking"
+    grid[0][0] = "AGENT 7: ECONMOE-NET V5 (7-INPUT, 86-STATE MACRO + CURVE + COMMODITY FiLM) — VISUAL DASHBOARD (8 NATIVE CHARTS)"
+    grid[1][0] = "Chart Gallery Layout (Cols A-T): Charts 1-2 Consensus/FinAccel/Live & Historical Regimes | Charts 3-4 31-Asset Forecasts & 34-Asset Accuracy | Charts 5-6 v5 vs v4 vs OLS & Rank IC | Charts 7-8 TLT & USDJPY/10Y Tracking"
 
     # Helper columns starting at Col W (index 22):
     # Cols 22-24 (W-Y) + Col 52 (BA): Chart 1 — Regime Probabilities (Consensus 2027, Taylor Auto, Live Trailing)
@@ -2799,7 +3240,7 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "anchor_col": 10,
             "width": 660,
             "height": 350,
-            "title": "2. Historical 7-Regime Probability Evolution (2008-2026, Zero-Training EconMoE-Net v4)",
+            "title": "2. Historical 7-Regime Probability Evolution (2008-2026, Zero-Training EconMoE-Net v5)",
             "chart_type": "LINE",
             "x_title": "1Y Window End Month",
             "y_left_title": "Regime Probability (%)",
@@ -2856,7 +3297,7 @@ def build_chart_specs(dash_meta: dict[str, Any]) -> list[dict[str, Any]]:
             "anchor_col": 0,
             "width": 660,
             "height": 350,
-            "title": "5. Matched OOS Benchmark (34 Assets): Zero-Training EconMoE v4 vs v3 vs Data-Trained OLS",
+            "title": "5. Matched OOS Benchmark (34 Assets): Zero-Training EconMoE v5 vs v4 vs Data-Trained OLS",
             "chart_type": "COMBO",
             "x_title": "Model",
             "y_left_title": "TopQ-BotQ 1Y Spread (%)",
@@ -3104,17 +3545,17 @@ def print_scenario_diagnosis(diag: dict[str, Any], title: str = "Custom Scenario
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Agent 7: EconMoE-Net v4 Zero-Training 34-Asset Macro + Commodity Regime Network")
+    parser = argparse.ArgumentParser(description="Agent 7: EconMoE-Net v5 Zero-Training 7-Input, 86-State Macro + Curve + Commodity Network")
     parser.add_argument("--agent2-id", default=DEFAULT_AGENT2_ID, help="Agent 2 Preprocessed Data Google Sheet ID")
     parser.add_argument("--dest-id", default=DEFAULT_DEST_ID, help="Agent 7 Destination Google Sheet ID")
     parser.add_argument("--proc-dir", default=str(BASE_DIR / "data" / "processed"), help="Local Agent 2 CSV directory")
     parser.add_argument("--output-dir", default=str(BASE_DIR / "data" / "macro_regime"), help="Output directory for Agent 7")
     parser.add_argument("--backend", choices=["auto", "webapp", "api", "gsheets"], default="auto")
     parser.add_argument("--skip-fetch", action="store_true", help="Use existing local Agent 2 CSVs")
-    parser.add_argument("--skip-v4-fetch", action="store_true", help="Use existing cached EIA/USDA/Yahoo v4 external CSVs")
+    parser.add_argument("--skip-v4-fetch", action="store_true", help="Use existing cached external v4/v5 CSVs")
     parser.add_argument("--skip-upload", action="store_true", help="Save local CSVs & JSON without uploading to Sheets")
 
-    # Interactive single-scenario mode
+    # Interactive single-scenario mode (7 pure US macro inputs)
     parser.add_argument("--scenario", action="store_true", help="Run interactive scenario mode instead of full Agent 7 pipeline")
     parser.add_argument("--preset", choices=sorted(SCENARIO_PRESETS_V2.keys()), default=None, help="Named macro scenario preset")
     parser.add_argument("--gm", type=float, default=None, help="1Y US M2 growth (YoY %)")
@@ -3125,12 +3566,11 @@ def main() -> None:
     parser.add_argument("--d-pi", type=float, default=None, help="1Y CPI YoY Inflation change (% pts)")
     parser.add_argument("--d-real", type=float, default=None, help="1Y 10Y TIPS Real Rate change (% pts)")
     parser.add_argument("--d-capex", type=float, default=None, help="1Y Private CapEx/GDP change (% pts)")
-    parser.add_argument("--d-us-ecb", type=float, default=None, help="1Y US-ECB Policy Rate spread change (% pts)")
-    parser.add_argument("--d-us-boj", type=float, default=None, help="1Y US-BOJ Policy Rate spread change (% pts)")
     args = parser.parse_args()
 
-    net = EconMoENetV4(enable_regime_gating=True, use_env_state=True, use_v4_states=True)
-    net_v3 = EconMoENetV4(enable_regime_gating=True, use_env_state=True, use_v4_states=False)
+    net = EconMoENetV5(enable_regime_gating=True, use_env_state=True, use_v4_states=True, use_v5_states=True)
+    net_v4 = EconMoENetV5(enable_regime_gating=True, use_env_state=True, use_v4_states=True, use_v5_states=False)
+    net_v3 = EconMoENetV5(enable_regime_gating=True, use_env_state=True, use_v4_states=False, use_v5_states=False)
     net_v2 = EconMoENetV2(enable_regime_gating=True)
 
     # Interactive custom scenario mode
@@ -3148,8 +3588,6 @@ def main() -> None:
             ("d_pi_CPI", args.d_pi),
             ("d_r_real", args.d_real),
             ("d_CapEx_GDP", args.d_capex),
-            ("d_US_ECB_Rate", args.d_us_ecb),
-            ("d_US_BOJ_Rate", args.d_us_boj),
         ]:
             if val is not None:
                 base[key] = val
@@ -3162,52 +3600,60 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     pre_df, rat_df, ml_df = load_agent2_inputs(proc_dir, args.agent2_id, args.skip_fetch, args.backend)
-    print("[2/6] Building 1-year 9-input macro, 49-env-state (EIA/USDA/Yahoo) & 34-asset panel...", flush=True)
+    print("[2/6] Building 1-year 7-input macro, 86-env-state (EIA/USDA/Yahoo/BIS/NFCI/7-Country Curves) & 34-asset panel...", flush=True)
     eia_df, usda_df, yf_v4_df = load_v4_external_states(out_dir, skip_v4_fetch=args.skip_v4_fetch)
+    reer_df, cred_df, nfci_df, cfx_df = load_v5_external_states(out_dir, skip_v4_fetch=args.skip_v4_fetch)
     X_real_df, X_trail_df, Y_real_df, latest_macro, latest_dt = build_1y_panel_v2(pre_df, rat_df)
     dates = X_real_df.index
     end_dates = pd.DatetimeIndex([d + pd.offsets.MonthEnd(12) for d in dates])
-    S_env_df, latest_env = build_env_state_panel(pre_df, rat_df, ml_df, dates, eia_df=eia_df, usda_df=usda_df, yf_df=yf_v4_df)
+    S_env_df, latest_env = build_env_state_panel(
+        pre_df, rat_df, ml_df, dates,
+        eia_df=eia_df, usda_df=usda_df, yf_df=yf_v4_df,
+        reer_df=reer_df, cred_df=cred_df, nfci_df=nfci_df, cfx_df=cfx_df,
+    )
 
     X_real = X_real_df.to_numpy(dtype=np.float64)
     X_trail = X_trail_df.to_numpy(dtype=np.float64)
     Y_real = Y_real_df.to_numpy(dtype=np.float64)
     S_env = S_env_df.to_numpy(dtype=np.float64)
-    print(f"  Panel: {len(dates)} rolling 1Y windows ({dates[0]:%Y-%m} -> {dates[-1]:%Y-%m}, ends through {end_dates[-1]:%Y-%m}) | {len(MAJOR_ASSETS_V2)} assets | {len(ENV_STATE_NAMES)} env states", flush=True)
+    print(f"  Panel: {len(dates)} rolling 1Y windows ({dates[0]:%Y-%m} -> {dates[-1]:%Y-%m}, ends through {end_dates[-1]:%Y-%m}) | {len(MAJOR_ASSETS_V2)} assets | {len(ENV_STATE_NAMES)} env states | {len(MACRO_INPUT_NAMES)} US inputs", flush=True)
 
-    print("[3/6] Running zero-training EconMoE-Net v4, v3 & v2 blind backtests (34 assets & 15 commodities)...", flush=True)
-    net_lin = EconMoENetV4(enable_regime_gating=False, use_env_state=True, use_v4_states=True)
+    print("[3/6] Running zero-training EconMoE-Net v5, v4, v3 & v2 blind backtests (34 assets & 15 commodities)...", flush=True)
+    net_lin = EconMoENetV5(enable_regime_gating=False, use_env_state=True, use_v4_states=True, use_v5_states=True)
     eq_prior = net.alpha_eq.copy()
     comm_indices = [j for j, a in enumerate(MAJOR_ASSETS_V2) if "Commodity" in a.asset_class]
 
     out_full = net.forward(X_real, env=S_env)
+    out_v4 = net_v4.forward(X_real, env=S_env)
     out_v3 = net_v3.forward(X_real, env=S_env)
     out_v2 = net_v2.forward(X_real)
     out_lin = net_lin.forward(X_real, env=S_env)
     Y_pred_full = out_full["pred_returns"]
+    Y_pred_v4 = out_v4["pred_returns"]
     Y_pred_v3 = out_v3["pred_returns"]
     Y_pred_v2 = out_v2["pred_returns"]
     Y_pred_lin = out_lin["pred_returns"]
     Y_pred_eq = np.broadcast_to(eq_prior[None, :], Y_real.shape).copy()
 
     eval_full = evaluate_predictions(Y_pred_full, Y_real, eq_prior, dates, hac_lags=11)
+    eval_v4 = evaluate_predictions(Y_pred_v4, Y_real, eq_prior, dates, hac_lags=11)
     eval_v3 = evaluate_predictions(Y_pred_v3, Y_real, eq_prior, dates, hac_lags=11)
     eval_v2 = evaluate_predictions(Y_pred_v2, Y_real, eq_prior, dates, hac_lags=11)
     eval_lin = evaluate_predictions(Y_pred_lin, Y_real, eq_prior, dates, hac_lags=11)
     eval_eq = evaluate_predictions(Y_pred_eq, Y_real, eq_prior, dates, hac_lags=11)
-    eval_comm_v4 = evaluate_predictions(Y_pred_full, Y_real, eq_prior, dates, hac_lags=11, asset_indices=comm_indices)
-    eval_comm_v3 = evaluate_predictions(Y_pred_v3, Y_real, eq_prior, dates, hac_lags=11, asset_indices=comm_indices)
+    eval_comm_v5 = evaluate_predictions(Y_pred_full, Y_real, eq_prior, dates, hac_lags=11, asset_indices=comm_indices)
+    eval_comm_v4 = evaluate_predictions(Y_pred_v4, Y_real, eq_prior, dates, hac_lags=11, asset_indices=comm_indices)
 
     # Non-overlapping independent annual episodes anchored on latest month
     anchor_m = int(dates[-1].month)
     non_ov_idx = np.where(dates.month == anchor_m)[0]
     eval_annual = evaluate_predictions(Y_pred_full[non_ov_idx], Y_real[non_ov_idx], eq_prior, dates[non_ov_idx], hac_lags=0)
 
-    # Matched leak-free OOS vs Data-Trained Expanding-Window Historical OLS
+    # Matched leak-free OOS vs Data-Trained Expanding-Window Historical OLS (7 inputs -> 272 fitted params)
     Y_pred_ols, t_oos = run_expanding_ols_oracle_benchmark(X_real, Y_real, min_completed_months=60)
     oos_sl = slice(t_oos, len(dates))
-    eval_oos_v4 = evaluate_predictions(Y_pred_full[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
-    eval_oos_v3 = evaluate_predictions(Y_pred_v3[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
+    eval_oos_v5 = evaluate_predictions(Y_pred_full[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
+    eval_oos_v4 = evaluate_predictions(Y_pred_v4[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
     eval_oos_ols = evaluate_predictions(Y_pred_ols[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
     eval_oos_eq = evaluate_predictions(Y_pred_eq[oos_sl], Y_real[oos_sl], eq_prior, dates[oos_sl], hac_lags=11)
 
@@ -3217,41 +3663,46 @@ def main() -> None:
     X_neut_c = np.broadcast_to(net.mu_0[None, :], X_trail[ok_tr].shape).copy()
     X_taylor_c = forecast_taylor_curve_macro(S_env[ok_tr], X_trail[ok_tr])
 
-    Y_caus_v4 = net.forward(X_neut_c, env=S_env[ok_tr])["pred_returns"]
+    Y_caus_v5 = net.forward(X_neut_c, env=S_env[ok_tr])["pred_returns"]
+    Y_caus_v4 = net_v4.forward(X_neut_c, env=S_env[ok_tr])["pred_returns"]
     Y_caus_v3 = net_v3.forward(X_neut_c, env=S_env[ok_tr])["pred_returns"]
     Y_caus_tay = net.forward(X_taylor_c, env=S_env[ok_tr])["pred_returns"]
     Y_caus_v2 = net_v2.forward(X_trail_damp)["pred_returns"]
 
-    eval_causal_env_only = evaluate_predictions(Y_caus_v4, Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
+    eval_causal_env_only = evaluate_predictions(Y_caus_v5, Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
+    eval_causal_v4_only = evaluate_predictions(Y_caus_v4, Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
     eval_causal_v3_only = evaluate_predictions(Y_caus_v3, Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
     eval_causal_taylor = evaluate_predictions(Y_caus_tay, Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
     eval_causal_v2_damp = evaluate_predictions(Y_caus_v2, Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11)
+    eval_causal_comm_v5 = evaluate_predictions(Y_caus_v5, Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11, asset_indices=comm_indices)
     eval_causal_comm_v4 = evaluate_predictions(Y_caus_v4, Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11, asset_indices=comm_indices)
-    eval_causal_comm_v3 = evaluate_predictions(Y_caus_v3, Y_real[ok_tr], eq_prior, dates[ok_tr], hac_lags=11, asset_indices=comm_indices)
 
+    n_ols_params = (X_real.shape[1] + 1) * len(MAJOR_ASSETS_V2)
     bench_rows = [
-        {"Suite": "Full Sample (Oracle 1Y Macro, 34 Assets)", "Model": "EconMoE-Net v4 (Macro+Commodity FiLM, 0-Trained)", "Trained_Params": 0, **eval_full["summary"]},
-        {"Suite": "Full Sample (Oracle 1Y Macro, 34 Assets)", "Model": "EconMoE-Net v3 (Macro FiLM Only, 0-Trained)", "Trained_Params": 0, **eval_v3["summary"]},
+        {"Suite": "Full Sample (Oracle 1Y Macro, 34 Assets)", "Model": "EconMoE-Net v5 (7-In, 86-State FiLM, 0-Trained)", "Trained_Params": 0, **eval_full["summary"]},
+        {"Suite": "Full Sample (Oracle 1Y Macro, 34 Assets)", "Model": "EconMoE-Net v4 (49-State FiLM, 0-Trained)", "Trained_Params": 0, **eval_v4["summary"]},
+        {"Suite": "Full Sample (Oracle 1Y Macro, 34 Assets)", "Model": "EconMoE-Net v3 (13-State Macro FiLM, 0-Trained)", "Trained_Params": 0, **eval_v3["summary"]},
         {"Suite": "Full Sample (Oracle 1Y Macro, 34 Assets)", "Model": "EconMoE-Net v2 (No Env State, 0-Trained)", "Trained_Params": 0, **eval_v2["summary"]},
-        {"Suite": "Full Sample (Oracle 1Y Macro, 34 Assets)", "Model": "EconMoE-Net v4 Linear Ablation (0-Trained)", "Trained_Params": 0, **eval_lin["summary"]},
+        {"Suite": "Full Sample (Oracle 1Y Macro, 34 Assets)", "Model": "EconMoE-Net v5 Linear Ablation (0-Trained)", "Trained_Params": 0, **eval_lin["summary"]},
         {"Suite": "Full Sample (Oracle 1Y Macro, 34 Assets)", "Model": "Equilibrium Prior Only (0-Trained)", "Trained_Params": 0, **eval_eq["summary"]},
+        {"Suite": "15 Commodities Only (Oracle 1Y Macro)", "Model": "EconMoE-Net v5 (Storage+Cost+FX+China, 0-Trained)", "Trained_Params": 0, **eval_comm_v5["summary"]},
         {"Suite": "15 Commodities Only (Oracle 1Y Macro)", "Model": "EconMoE-Net v4 (Storage+Curve+Spreads, 0-Trained)", "Trained_Params": 0, **eval_comm_v4["summary"]},
-        {"Suite": "15 Commodities Only (Oracle 1Y Macro)", "Model": "EconMoE-Net v3 (Macro FiLM Only, 0-Trained)", "Trained_Params": 0, **eval_comm_v3["summary"]},
-        {"Suite": "Independent Annual (Non-Overlapping, 34 Assets)", "Model": "EconMoE-Net v4 (Macro+Commodity FiLM, 0-Trained)", "Trained_Params": 0, **eval_annual["summary"]},
-        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "EconMoE-Net v4 (Macro+Commodity FiLM, 0-Trained)", "Trained_Params": 0, **eval_oos_v4["summary"]},
-        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "EconMoE-Net v3 (Macro FiLM Only, 0-Trained)", "Trained_Params": 0, **eval_oos_v3["summary"]},
-        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "Expanding-Window Historical OLS (Data-Trained)", "Trained_Params": 340, **eval_oos_ols["summary"]},
+        {"Suite": "Independent Annual (Non-Overlapping, 34 Assets)", "Model": "EconMoE-Net v5 (7-In, 86-State FiLM, 0-Trained)", "Trained_Params": 0, **eval_annual["summary"]},
+        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "EconMoE-Net v5 (7-In, 86-State FiLM, 0-Trained)", "Trained_Params": 0, **eval_oos_v5["summary"]},
+        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "EconMoE-Net v4 (49-State FiLM, 0-Trained)", "Trained_Params": 0, **eval_oos_v4["summary"]},
+        {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "Expanding-Window Historical OLS (Data-Trained)", "Trained_Params": n_ols_params, **eval_oos_ols["summary"]},
         {"Suite": "Matched OOS vs Data-Trained OLS", "Model": "Equilibrium Prior Only (0-Trained)", "Trained_Params": 0, **eval_oos_eq["summary"]},
-        {"Suite": "Strictly Causal Forward (Zero Future Macro, 34 Assets)", "Model": "v4 49-State FiLM ONLY (Neutral Macro, 0-Train)", "Trained_Params": 0, **eval_causal_env_only["summary"]},
-        {"Suite": "Strictly Causal Forward (Zero Future Macro, 34 Assets)", "Model": "v4 + Taylor-Curve Auto Forecaster (0-Train)", "Trained_Params": 0, **eval_causal_taylor["summary"]},
+        {"Suite": "Strictly Causal Forward (Zero Future Macro, 34 Assets)", "Model": "v5 86-State FiLM ONLY (Neutral Macro, 0-Train)", "Trained_Params": 0, **eval_causal_env_only["summary"]},
+        {"Suite": "Strictly Causal Forward (Zero Future Macro, 34 Assets)", "Model": "v5 + FinAccel Stage-1 Auto Forecaster (0-Train)", "Trained_Params": 0, **eval_causal_taylor["summary"]},
+        {"Suite": "Strictly Causal Forward (Zero Future Macro, 34 Assets)", "Model": "v4 49-State FiLM ONLY (Neutral Macro, 0-Train)", "Trained_Params": 0, **eval_causal_v4_only["summary"]},
         {"Suite": "Strictly Causal Forward (Zero Future Macro, 34 Assets)", "Model": "v3 Macro-State FiLM ONLY (Neutral Macro, 0-Train)", "Trained_Params": 0, **eval_causal_v3_only["summary"]},
         {"Suite": "Strictly Causal Forward (Zero Future Macro, 34 Assets)", "Model": "v2 + Dampened Trailing (+0.35x, 0-Train)", "Trained_Params": 0, **eval_causal_v2_damp["summary"]},
+        {"Suite": "15 Commodities Strictly Causal (Zero Future Macro)", "Model": "v5 Commodity+Cost+FX+China States ONLY (0-Train)", "Trained_Params": 0, **eval_causal_comm_v5["summary"]},
         {"Suite": "15 Commodities Strictly Causal (Zero Future Macro)", "Model": "v4 Commodity+Macro States ONLY (0-Train)", "Trained_Params": 0, **eval_causal_comm_v4["summary"]},
-        {"Suite": "15 Commodities Strictly Causal (Zero Future Macro)", "Model": "v3 Macro States ONLY (0-Train)", "Trained_Params": 0, **eval_causal_comm_v3["summary"]},
     ]
     bench_df = pd.DataFrame(bench_rows)
 
-    print("[4/6] Diagnosing live trailing, dampened & Taylor-Curve Auto 1-year scenarios...", flush=True)
+    print("[4/6] Diagnosing live trailing, dampened & FinAccel Stage-1 Auto 1-year scenarios...", flush=True)
     damp_macro = {
         k: float(net.mu_0[i] + 0.35 * (latest_macro[k] - net.mu_0[i]))
         for i, k in enumerate(MACRO_INPUT_NAMES)
@@ -3264,19 +3715,22 @@ def main() -> None:
     taylor_diag = net.diagnose_scenario(taylor_macro, env=latest_env)
     consensus_diag = net.diagnose_scenario(MARKET_CONSENSUS_2027, env=latest_env)
 
-    # Assemble Rolling_Regime_History DataFrame (with Macro & Commodity Environment States & FiLM Telemetry!)
+    # Assemble Rolling_Regime_History DataFrame (with v5 86-State Environment Telemetry!)
     amap = {a.name: j for j, a in enumerate(MAJOR_ASSETS_V2)}
     rolling_df = eval_full["window_series"].copy()
     rolling_df.insert(1, "End_Date", end_dates.strftime("%Y-%m-%d"))
     for i, k in enumerate(MACRO_INPUT_NAMES):
         rolling_df[k] = np.round(X_real[:, i], 3)
     for col in (
-        "y10y_level", "r_real_level", "curve_10y_2y", "fiscal_def_level", "debt_to_gdp",
+        "y10y_level", "r_real_level", "curve_10y_2y", "curve_10y_3m", "fiscal_def_level", "debt_to_gdp",
         "unrate", "hy_oas", "vix_level", "move_level", "inv_dev_crude", "inv_dev_natgas", "stu_dev_corn",
+        "reer_dev_us", "reer_dev_jp", "z10y_spx_gdp", "cn_credit_impulse", "nfci_level",
     ):
         rolling_df[f"Env_{col}"] = np.round(S_env_df[col].to_numpy(dtype=np.float64), 3)
     rolling_df["FiLM_TLT_DurGain"] = np.round(out_full["film_dur_tlt"], 3)
     rolling_df["FiLM_FiscalDom"] = np.round(out_full["film_fiscal_dom"], 3)
+    rolling_df["FiLM_DomarGate"] = np.round(out_full["film_domar_gate"], 3)
+    rolling_df["FiLM_ASTightness"] = np.round(out_full["film_as_tightness"], 3)
     rolling_df["FiLM_RiskDiscount"] = np.round(out_full["film_risk_discount"], 3)
     rolling_df["FiLM_LaborSlack"] = np.round(out_full["film_labor_slack"], 3)
     for k_idx, rname in enumerate(REGIME_NAMES):
@@ -3311,10 +3765,10 @@ def main() -> None:
             "g_M": round(float(X_real[idx, 0]), 2),
             "g_Y": round(float(X_real[idx, 1]), 2),
             "d_Fiscal": round(float(X_real[idx, 2]), 2),
+            "d_Trade": round(float(X_real[idx, 3]), 2),
             "d_pi_CPI": round(float(X_real[idx, 4]), 2),
             "d_r_real": round(float(X_real[idx, 5]), 2),
             "d_CapEx": round(float(X_real[idx, 6]), 2),
-            "d_US_ECB": round(float(X_real[idx, 7]), 2),
             "CrossSec_Rank_IC": round(float(eval_annual["window_series"]["CrossSec_Rank_IC"].iloc[k_pos]), 3),
             "TopQ_vs_BotQ_Spread": round(float(eval_annual["window_series"]["TopMinusBot_Spread_Pct"].iloc[k_pos]), 2),
         }
@@ -3347,7 +3801,7 @@ def main() -> None:
 
     exec_rows = build_executive_summary_tab(
         args.dest_id, args.agent2_id, net, latest_dt, live_diag, damp_diag, taylor_diag, consensus_diag,
-        eval_full, eval_annual, eval_oos_v4, eval_oos_ols, eval_causal_env_only,
+        eval_full, eval_annual, eval_oos_v5, eval_oos_ols, eval_causal_env_only,
     )
     scen_rows, scenario_diags = build_scenario_matrix_tab(net, latest_macro, damp_macro, taylor_macro, latest_env)
     fcst_df = build_asset_forecasts_tab(consensus_diag, taylor_diag, damp_diag, live_diag, eval_full["per_asset_df"])
@@ -3435,14 +3889,15 @@ def main() -> None:
         "dampened_forward_diagnosis": damp_diag,
         "scenarios": {k: {"primary_regime": d["primary_regime"], "primary_prob_pct": d["primary_prob_pct"], "inputs": d["inputs"], "asset_forecasts": d["asset_forecasts"]} for k, d in scenario_diags.items()},
         "backtest_headline": {
-            "full_oracle_v4_34assets": eval_full["summary"],
+            "full_oracle_v5_34assets": eval_full["summary"],
+            "full_oracle_v4_34assets": eval_v4["summary"],
             "full_oracle_v3_34assets": eval_v3["summary"],
             "full_oracle_v2_34assets": eval_v2["summary"],
-            "comm15_oracle_v4": eval_comm_v4["summary"],
-            "comm15_causal_v4": eval_causal_comm_v4["summary"],
+            "comm15_oracle_v5": eval_comm_v5["summary"],
+            "comm15_causal_v5": eval_causal_comm_v5["summary"],
             "independent_annual_19y": eval_annual["summary"],
+            "oos_econ_moe_v5_34assets": eval_oos_v5["summary"],
             "oos_econ_moe_v4_34assets": eval_oos_v4["summary"],
-            "oos_econ_moe_v3_34assets": eval_oos_v3["summary"],
             "oos_historical_ols_34assets": eval_oos_ols["summary"],
             "causal_env_state_only": eval_causal_env_only["summary"],
             "causal_taylor_auto": eval_causal_taylor["summary"],
@@ -3469,7 +3924,7 @@ def main() -> None:
 
     tab_rows_map: dict[str, list[list[str]]] = {}
     total_cells = 0
-    print("\n=== AGENT 7 (ECONMOE-NET V4 MACRO + COMMODITY FiLM, 34 ASSETS) BLIND BACKTEST & OUTPUT SUMMARY ===")
+    print("\n=== AGENT 7 (ECONMOE-NET V5 7-INPUT, 86-STATE MACRO + CURVE + COMMODITY FiLM, 34 ASSETS) SUMMARY ===")
     for tname, path, _, _ in tab_specs:
         with path.open("r", encoding="utf-8", newline="") as f:
             r_all = list(csv.reader(f))
@@ -3485,7 +3940,7 @@ def main() -> None:
             ["Suite", "Model", "Trained_Params", "avg_hit_rate_all24_pct", "avg_pearson_r_all24", "avg_mae_tradable21_pct", "mean_cross_sec_rank_ic", "rank_ic_hac_tstat", "mean_ls_spread_1y_pct", "ls_win_rate_pct"]
         ].to_string(index=False)
     )
-    print("\n--- PER-ASSET ORACLE 1Y ACCURACY (ECONMOE-NET V4 MACRO + COMMODITY FiLM, 34 ASSETS, 0 TRAINED PARAMS) ---")
+    print("\n--- PER-ASSET ORACLE 1Y ACCURACY (ECONMOE-NET V5 7-INPUT, 86-STATE FiLM, 34 ASSETS, 0 TRAINED PARAMS) ---")
     print(
         eval_full["per_asset_df"][
             ["Asset", "Asset_Class", "Unit", "Hit_Rate_Pct", "Pearson_r", "Spearman_rho", "MAE", "OOS_R2_vs_EqPrior"]
