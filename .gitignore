@@ -18,6 +18,7 @@ android-app/.idea/
 data/processed/
 data/exploration/
 data/macro_regime/
+data/return_distribution/
 
 # Python caches & virtual environments
 __pycache__/

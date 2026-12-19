@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AreaChart
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Timeline
@@ -27,6 +28,8 @@ import com.seananalytics.app.ui.MacroRegimeScreen
 import com.seananalytics.app.ui.MacroRegimeViewModel
 import com.seananalytics.app.ui.MarketsScreen
 import com.seananalytics.app.ui.MarketsViewModel
+import com.seananalytics.app.ui.ReturnDistScreen
+import com.seananalytics.app.ui.ReturnDistViewModel
 import com.seananalytics.app.ui.YieldCurveScreen
 import com.seananalytics.app.ui.YieldCurveViewModel
 import com.seananalytics.app.ui.theme.ElectricBlue
@@ -54,6 +57,7 @@ fun SeanAnalyticsRoot(
     marketsViewModel: MarketsViewModel = viewModel(),
     yieldCurveViewModel: YieldCurveViewModel = viewModel(),
     macroRegimeViewModel: MacroRegimeViewModel = viewModel(),
+    returnDistViewModel: ReturnDistViewModel = viewModel(),
     updateViewModel: UpdateViewModel = viewModel()
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -112,6 +116,19 @@ fun SeanAnalyticsRoot(
                         indicatorColor = ElectricBlue.copy(alpha = 0.16f)
                     )
                 )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    icon = { Icon(Icons.Rounded.AreaChart, contentDescription = "Return Distribution Network") },
+                    label = { Text("Return Dist", maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = ElectricBlue,
+                        selectedTextColor = ElectricBlue,
+                        unselectedIconColor = TextSecondary,
+                        unselectedTextColor = TextSecondary,
+                        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
+                    )
+                )
             }
         }
     ) { innerPadding ->
@@ -130,8 +147,15 @@ fun SeanAnalyticsRoot(
                 modifier = Modifier.padding(innerPadding)
             )
 
-            else -> MacroRegimeScreen(
+            2 -> MacroRegimeScreen(
                 viewModel = macroRegimeViewModel,
+                updateAvailable = updateState.updateAvailable,
+                onUpdateClick = { updateViewModel.openDialog() },
+                modifier = Modifier.padding(innerPadding)
+            )
+
+            else -> ReturnDistScreen(
+                viewModel = returnDistViewModel,
                 updateAvailable = updateState.updateAvailable,
                 onUpdateClick = { updateViewModel.openDialog() },
                 modifier = Modifier.padding(innerPadding)

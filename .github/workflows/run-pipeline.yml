@@ -1,4 +1,4 @@
-name: Daily Financial Data Update, ML Preprocessing, Exploration & Macro Regime Network (Agents 1-3 & 7)
+name: Daily Financial Data Update, ML Preprocessing, Exploration, Macro Regime & Return Distribution (Agents 1-3, 7 & 8)
 
 on:
   schedule:
@@ -26,6 +26,11 @@ on:
         type: boolean
       skip_macro_regime:
         description: "Skip Agent 7 EconMoE-Net v5 Macro Regime Network"
+        required: false
+        default: false
+        type: boolean
+      skip_return_dist:
+        description: "Skip Agent 8 EconMoE-Net v6.1 Return Distribution Network"
         required: false
         default: false
         type: boolean
@@ -119,7 +124,23 @@ jobs:
             python macro_regime_network.py --skip-fetch --skip-upload
           fi
 
-      - name: Publish mobile JSON feeds (market_data & macro_regime) to data branch
+      - name: "Agent 8: Run EconMoE-Net v6.1 Return Distribution Network (6 tabs + 6 charts + JSON)"
+        if: ${{ inputs.skip_return_dist != true }}
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
+          DEST_SHEET_ID: ${{ secrets.DEST_SHEET_ID }}
+          RETURN_DIST_SHEET_ID: ${{ secrets.RETURN_DIST_SHEET_ID }}
+        run: |
+          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ]; then
+            echo "Running Agent 8 (return_distribution_agent.py) via Apps Script -> 8. Return Distribution Network..."
+            python return_distribution_agent.py --skip-fetch --backend webapp
+          else
+            echo "::notice::Apps Script secrets not set. Running Agent 8 offline verification."
+            python return_distribution_agent.py --skip-fetch --skip-upload
+          fi
+
+      - name: Publish mobile JSON feeds (market_data, macro_regime & return_distribution) to data branch
         run: |
           TMP_DIR=$(mktemp -d)
           COPIED=0
@@ -129,6 +150,10 @@ jobs:
           fi
           if [ -f data/macro_regime/macro_regime.json ]; then
             cp data/macro_regime/macro_regime.json "$TMP_DIR/macro_regime.json"
+            COPIED=1
+          fi
+          if [ -f data/return_distribution/return_distribution.json ]; then
+            cp data/return_distribution/return_distribution.json "$TMP_DIR/return_distribution.json"
             COPIED=1
           fi
           if [ "$COPIED" -eq 0 ]; then
@@ -171,4 +196,14 @@ jobs:
           path: |
             data/macro_regime/*.csv
             data/macro_regime/macro_regime.json
+          retention-days: 14
+
+      - name: Upload Return Distribution Network outputs (Agent 8)
+        if: ${{ inputs.skip_return_dist != true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: return-distribution-outputs
+          path: |
+            data/return_distribution/*.csv
+            data/return_distribution/return_distribution.json
           retention-days: 14
