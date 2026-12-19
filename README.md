@@ -1,4 +1,4 @@
-# Financial ML Preprocessing, Cross-Asset Exploration, Macro-PCA & Macro Regime Pipeline
+# Financial ML Preprocessing, Cross-Asset Exploration & Macro Regime Pipeline
 
 A reproducible, strictly causal (zero lookahead bias) multi-agent Python pipeline that:
 1. **Agent 1 (`fetch_daily_data.py`)**: Fetches strict settled Mon–Fri closes across 49 global multi-asset series (including RBOB Gasoline, Heating Oil, Soybean Oil, Soybean Meal, and USD/MYR) and appends daily updates to the source Google Sheet (with automatic historical column backfill when new Yahoo series are added).
@@ -18,8 +18,7 @@ financial-ml-preprocessing-agent/
 ├── fetch_daily_data.py                   # Agent 1: Daily multi-asset market data fetcher & sheet appender
 ├── pipeline.py                           # Agent 2: End-to-end causal ML preprocessing & ratio pipeline
 ├── data_exploration.py                   # Agent 3: Multi-asset PCA, Rolling PCA, Factor Analysis & Clustering
-├── macro_pca_regression.py               # Agent 6: Macro-PCA factor regression & cross-asset forecast
-├── macro_regime_network.py               # Agent 7: EconMoE-Net v4 Macro Regime Network
+├── macro_regime_network.py               # Agent 7: EconMoE-Net v5 Macro Regime Network
 ├── GEMINI.md                             # Antigravity workspace rule for auto-pushing edits
 ├── requirements.txt                      # Python dependencies
 ├── .env.example                          # Environment variable template
@@ -29,7 +28,6 @@ financial-ml-preprocessing-agent/
     │   └── financial_data_raw.csv        # Raw baseline dataset
     ├── processed/                        # Agent 2 outputs (gitignored; uploaded as Actions artifacts)
     ├── exploration/                      # Agent 3 outputs (gitignored; uploaded as Actions artifacts)
-    ├── macro_pca/                        # Agent 6 outputs (gitignored; uploaded as Actions artifacts)
     └── macro_regime/                     # Agent 7 outputs (gitignored; uploaded as Actions artifacts)
 ```
 
@@ -81,13 +79,13 @@ py data_exploration.py --skip-fetch
 
 ## Running on GitHub Actions
 
-This repository includes [`.github/workflows/run-pipeline.yml`](.github/workflows/run-pipeline.yml), which runs Agents 1 → 2 → 3 → 6 → 7 automatically on every push to `main`, Tue–Sat at 09:00 SGT, and manually from the **Actions** tab.
+This repository includes [`.github/workflows/run-pipeline.yml`](.github/workflows/run-pipeline.yml), which runs Agents 1 → 2 → 3 → 7 automatically on every push to `main`, Tue–Sat at 09:00 SGT, and manually from the **Actions** tab.
 
 - **Without secrets configured**: The workflow runs in offline verification mode (`--skip-fetch --skip-upload`) using `data/raw/financial_data_raw.csv` and uploads processed outputs as downloadable workflow artifacts.
 - **With Google Sheets sync enabled (Option A — Google Apps Script, no Google Cloud needed):**
   1. Open your destination Google Sheet (`2. Preprocessed Data`) and click **Extensions → Apps Script**.
   2. Paste [`apps_script/Code.gs`](apps_script/Code.gs), replace `API_TOKEN` with a strong secret token, and click **Deploy → New deployment → Web app** (*Execute as: Me*, *Who has access: Anyone*). *(Includes `apply_color_scales` and `rebuild_charts` so daily runs automatically refresh all heatmaps and native charts.)*
-  3. Add `APPS_SCRIPT_URL`, `APPS_SCRIPT_TOKEN`, `SOURCE_SHEET_ID`, `DEST_SHEET_ID`, `EXPLORATION_SHEET_ID`, `MACRO_PCA_SHEET_ID`, and `MACRO_REGIME_SHEET_ID` as GitHub repository secrets under **Settings → Secrets and variables → Actions**.
+  3. Add `APPS_SCRIPT_URL`, `APPS_SCRIPT_TOKEN`, `SOURCE_SHEET_ID`, `DEST_SHEET_ID`, `EXPLORATION_SHEET_ID`, and `MACRO_REGIME_SHEET_ID` as GitHub repository secrets under **Settings → Secrets and variables → Actions**.
 - **With Google Sheets sync enabled (Option B — Google Cloud Service Account):**
   1. In Google Cloud Console, enable the **Google Sheets API**, create a **Service Account**, and download its JSON key.
   2. Share your source Google Sheet (**Viewer**) and destination Google Sheets (**Editor**) with the service account's email address.

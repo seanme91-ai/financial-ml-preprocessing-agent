@@ -73,11 +73,11 @@ import com.seananalytics.app.data.AnnualAuditRow
 import com.seananalytics.app.data.BacktestBenchmarkRow
 import com.seananalytics.app.data.EnvStateInputs
 import com.seananalytics.app.data.FilmTelemetry
-import com.seananalytics.app.data.MacroPcaTimeRange
 import com.seananalytics.app.data.MacroRegimeDataset
 import com.seananalytics.app.data.MacroRegimeFilterHelper
 import com.seananalytics.app.data.MacroRegimeInferenceResult
 import com.seananalytics.app.data.MacroRegimeInputs
+import com.seananalytics.app.data.MonthlyTimeRange
 import com.seananalytics.app.data.PerAssetAccuracyRow
 import com.seananalytics.app.data.RegimeAssetFilter
 import com.seananalytics.app.data.RegimeAssetForecast
@@ -1139,7 +1139,7 @@ private fun AssetForecastRowItem(
 @Composable
 private fun HistoricalRegimeChartCard(
     state: MacroRegimeUiState,
-    onSelectRange: (MacroPcaTimeRange) -> Unit,
+    onSelectRange: (MonthlyTimeRange) -> Unit,
     onToggleRegime: (String) -> Unit
 ) {
     Card(
@@ -1162,7 +1162,7 @@ private fun HistoricalRegimeChartCard(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MacroPcaTimeRange.entries.forEach { tr ->
+                MonthlyTimeRange.entries.forEach { tr ->
                     val sel = state.timeRange == tr
                     FilterChip(
                         selected = sel,
@@ -1242,7 +1242,7 @@ private fun BacktestBenchmarkCard(
     benchmarks: List<BacktestBenchmarkRow>,
     perfDates: List<String>,
     perfIcLines: List<com.seananalytics.app.data.ChartLineSeries>,
-    timeRange: MacroPcaTimeRange
+    timeRange: MonthlyTimeRange
 ) {
     val displayRows = remember(benchmarks) {
         benchmarks.filter { b ->

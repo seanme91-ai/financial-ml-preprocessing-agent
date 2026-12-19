@@ -6,12 +6,12 @@ import androidx.lifecycle.viewModelScope
 import com.seananalytics.app.data.ChartLineSeries
 import com.seananalytics.app.data.EconMoENetEngine
 import com.seananalytics.app.data.EnvStateInputs
-import com.seananalytics.app.data.MacroPcaSlicer
-import com.seananalytics.app.data.MacroPcaTimeRange
 import com.seananalytics.app.data.MacroRegimeDataset
 import com.seananalytics.app.data.MacroRegimeInferenceResult
 import com.seananalytics.app.data.MacroRegimeInputs
 import com.seananalytics.app.data.MacroRegimeRepository
+import com.seananalytics.app.data.MonthlySeriesSlicer
+import com.seananalytics.app.data.MonthlyTimeRange
 import com.seananalytics.app.data.RegimeAssetFilter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +31,7 @@ data class MacroRegimeUiState(
     val liveInference: MacroRegimeInferenceResult? = null,
     val taylorInference: MacroRegimeInferenceResult? = null,
     val assetFilter: RegimeAssetFilter = RegimeAssetFilter.ALL,
-    val timeRange: MacroPcaTimeRange = MacroPcaTimeRange.Y10,
+    val timeRange: MonthlyTimeRange = MonthlyTimeRange.Y10,
     val excludedRegimes: Set<String> = setOf("Stagflation Shock", "QE Policy Rescue"),
     val showInputsExpanded: Boolean = true,
     val showEnvExpanded: Boolean = false,
@@ -157,7 +157,7 @@ class MacroRegimeViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(assetFilter = filter) }
     }
 
-    fun selectTimeRange(range: MacroPcaTimeRange) {
+    fun selectTimeRange(range: MonthlyTimeRange) {
         _uiState.update { state -> recomputeCharts(state.copy(timeRange = range)) }
     }
 
@@ -186,14 +186,14 @@ class MacroRegimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun recomputeCharts(state: MacroRegimeUiState): MacroRegimeUiState {
         val ds = state.dataset ?: return state
-        val (rDates, rLines) = MacroPcaSlicer.sliceMonthlyWindow(
+        val (rDates, rLines) = MonthlySeriesSlicer.sliceMonthlyWindow(
             dates = ds.rollingDates,
             seriesMap = ds.rollingRegimeSeries,
             orderedKeys = ds.rollingRegimeSeries.keys.toList(),
             timeRange = state.timeRange,
             excludedIds = state.excludedRegimes
         )
-        val (pDates, pLines) = MacroPcaSlicer.sliceMonthlyWindow(
+        val (pDates, pLines) = MonthlySeriesSlicer.sliceMonthlyWindow(
             dates = ds.rollingDates,
             seriesMap = ds.rollingPerfSeries,
             orderedKeys = listOf("Cross-Sec Rank IC"),

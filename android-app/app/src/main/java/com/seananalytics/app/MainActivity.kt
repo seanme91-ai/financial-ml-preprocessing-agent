@@ -6,7 +6,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Timeline
@@ -24,8 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.seananalytics.app.ui.MacroPcaScreen
-import com.seananalytics.app.ui.MacroPcaViewModel
 import com.seananalytics.app.ui.MacroRegimeScreen
 import com.seananalytics.app.ui.MacroRegimeViewModel
 import com.seananalytics.app.ui.MarketsScreen
@@ -56,7 +53,6 @@ class MainActivity : ComponentActivity() {
 fun SeanAnalyticsRoot(
     marketsViewModel: MarketsViewModel = viewModel(),
     yieldCurveViewModel: YieldCurveViewModel = viewModel(),
-    macroPcaViewModel: MacroPcaViewModel = viewModel(),
     macroRegimeViewModel: MacroRegimeViewModel = viewModel(),
     updateViewModel: UpdateViewModel = viewModel()
 ) {
@@ -106,19 +102,6 @@ fun SeanAnalyticsRoot(
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Rounded.AutoGraph, contentDescription = "Macro PCA Forecast") },
-                    label = { Text("Macro PCA", maxLines = 1) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ElectricBlue,
-                        selectedTextColor = ElectricBlue,
-                        unselectedIconColor = TextSecondary,
-                        unselectedTextColor = TextSecondary,
-                        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
-                    )
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Rounded.Hub, contentDescription = "Macro Regime Network") },
                     label = { Text("Regime Net", maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(
@@ -142,13 +125,6 @@ fun SeanAnalyticsRoot(
 
             1 -> YieldCurveScreen(
                 viewModel = yieldCurveViewModel,
-                updateAvailable = updateState.updateAvailable,
-                onUpdateClick = { updateViewModel.openDialog() },
-                modifier = Modifier.padding(innerPadding)
-            )
-
-            2 -> MacroPcaScreen(
-                viewModel = macroPcaViewModel,
                 updateAvailable = updateState.updateAvailable,
                 onUpdateClick = { updateViewModel.openDialog() },
                 modifier = Modifier.padding(innerPadding)
