@@ -772,7 +772,7 @@ private fun AiValueChainChartCard(
                             selectedTrailingIconColor = ElectricBlue,
                             containerColor = NavyBackground,
                             labelColor = TextSecondary,
-                            trailingIconColor = TextSecondary
+                            iconColor = TextSecondary
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
