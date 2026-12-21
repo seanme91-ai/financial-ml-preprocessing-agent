@@ -7,6 +7,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AreaChart
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Timeline
@@ -23,7 +24,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.seananalytics.app.ui.AiTrendsScreen
+import com.seananalytics.app.ui.AiTrendsViewModel
 import com.seananalytics.app.ui.MacroRegimeScreen
 import com.seananalytics.app.ui.MacroRegimeViewModel
 import com.seananalytics.app.ui.MarketsScreen
@@ -58,6 +63,7 @@ fun SeanAnalyticsRoot(
     yieldCurveViewModel: YieldCurveViewModel = viewModel(),
     macroRegimeViewModel: MacroRegimeViewModel = viewModel(),
     returnDistViewModel: ReturnDistViewModel = viewModel(),
+    aiTrendsViewModel: AiTrendsViewModel = viewModel(),
     updateViewModel: UpdateViewModel = viewModel()
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -73,6 +79,14 @@ fun SeanAnalyticsRoot(
         onOpenInBrowser = { updateViewModel.openInBrowser() }
     )
 
+    val navColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = ElectricBlue,
+        selectedTextColor = ElectricBlue,
+        unselectedIconColor = TextSecondary,
+        unselectedTextColor = TextSecondary,
+        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
+    )
+
     Scaffold(
         containerColor = NavyBackground,
         bottomBar = {
@@ -81,53 +95,36 @@ fun SeanAnalyticsRoot(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Rounded.ShowChart, contentDescription = "Markets") },
-                    label = { Text("Markets", maxLines = 1) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ElectricBlue,
-                        selectedTextColor = ElectricBlue,
-                        unselectedIconColor = TextSecondary,
-                        unselectedTextColor = TextSecondary,
-                        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
-                    )
+                    label = { Text("Markets", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    colors = navColors
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Rounded.Timeline, contentDescription = "Yield Curves") },
-                    label = { Text("Yields", maxLines = 1) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ElectricBlue,
-                        selectedTextColor = ElectricBlue,
-                        unselectedIconColor = TextSecondary,
-                        unselectedTextColor = TextSecondary,
-                        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
-                    )
+                    label = { Text("Yields", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    colors = navColors
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Rounded.Hub, contentDescription = "Macro Regime Network") },
-                    label = { Text("Regime Net", maxLines = 1) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ElectricBlue,
-                        selectedTextColor = ElectricBlue,
-                        unselectedIconColor = TextSecondary,
-                        unselectedTextColor = TextSecondary,
-                        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
-                    )
+                    label = { Text("Regime", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    colors = navColors
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Rounded.AreaChart, contentDescription = "Return Distribution Network") },
-                    label = { Text("Return Dist", maxLines = 1) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ElectricBlue,
-                        selectedTextColor = ElectricBlue,
-                        unselectedIconColor = TextSecondary,
-                        unselectedTextColor = TextSecondary,
-                        indicatorColor = ElectricBlue.copy(alpha = 0.16f)
-                    )
+                    label = { Text("Dist", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    colors = navColors
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
+                    icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "World AI Trends") },
+                    label = { Text("AI Trends", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    colors = navColors
                 )
             }
         }
@@ -154,8 +151,15 @@ fun SeanAnalyticsRoot(
                 modifier = Modifier.padding(innerPadding)
             )
 
-            else -> ReturnDistScreen(
+            3 -> ReturnDistScreen(
                 viewModel = returnDistViewModel,
+                updateAvailable = updateState.updateAvailable,
+                onUpdateClick = { updateViewModel.openDialog() },
+                modifier = Modifier.padding(innerPadding)
+            )
+
+            else -> AiTrendsScreen(
+                viewModel = aiTrendsViewModel,
                 updateAvailable = updateState.updateAvailable,
                 onUpdateClick = { updateViewModel.openDialog() },
                 modifier = Modifier.padding(innerPadding)

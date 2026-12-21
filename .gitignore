@@ -19,6 +19,7 @@ data/processed/
 data/exploration/
 data/macro_regime/
 data/return_distribution/
+data/ai_trends/
 
 # Python caches & virtual environments
 __pycache__/
