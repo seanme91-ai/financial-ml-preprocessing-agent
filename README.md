@@ -19,7 +19,6 @@ financial-ml-preprocessing-agent/
 ├── pipeline.py                           # Agent 2: End-to-end causal ML preprocessing & ratio pipeline
 ├── data_exploration.py                   # Agent 3: Multi-asset PCA, Rolling PCA, Factor Analysis & Clustering
 ├── macro_regime_network.py               # Agent 7: EconMoE-Net v5 Macro Regime Network
-├── return_distribution_agent.py          # Agent 8: EconMoE-Net v6.1 Return Distribution Network
 ├── ai_trends_agent.py                    # Agent 9: World AI Trends, Value-Chain & Frontier Intelligence
 ├── GEMINI.md                             # Antigravity workspace rule for auto-pushing edits
 ├── requirements.txt                      # Python dependencies

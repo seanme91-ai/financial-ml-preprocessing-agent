@@ -6,7 +6,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AreaChart
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.ShowChart
@@ -33,8 +32,6 @@ import com.seananalytics.app.ui.MacroRegimeScreen
 import com.seananalytics.app.ui.MacroRegimeViewModel
 import com.seananalytics.app.ui.MarketsScreen
 import com.seananalytics.app.ui.MarketsViewModel
-import com.seananalytics.app.ui.ReturnDistScreen
-import com.seananalytics.app.ui.ReturnDistViewModel
 import com.seananalytics.app.ui.YieldCurveScreen
 import com.seananalytics.app.ui.YieldCurveViewModel
 import com.seananalytics.app.ui.theme.ElectricBlue
@@ -62,7 +59,6 @@ fun SeanAnalyticsRoot(
     marketsViewModel: MarketsViewModel = viewModel(),
     yieldCurveViewModel: YieldCurveViewModel = viewModel(),
     macroRegimeViewModel: MacroRegimeViewModel = viewModel(),
-    returnDistViewModel: ReturnDistViewModel = viewModel(),
     aiTrendsViewModel: AiTrendsViewModel = viewModel(),
     updateViewModel: UpdateViewModel = viewModel()
 ) {
@@ -115,13 +111,6 @@ fun SeanAnalyticsRoot(
                 NavigationBarItem(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Rounded.AreaChart, contentDescription = "Return Distribution Network") },
-                    label = { Text("Dist", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                    colors = navColors
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 4,
-                    onClick = { selectedTab = 4 },
                     icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "World AI Trends") },
                     label = { Text("AI Trends", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = navColors
@@ -146,13 +135,6 @@ fun SeanAnalyticsRoot(
 
             2 -> MacroRegimeScreen(
                 viewModel = macroRegimeViewModel,
-                updateAvailable = updateState.updateAvailable,
-                onUpdateClick = { updateViewModel.openDialog() },
-                modifier = Modifier.padding(innerPadding)
-            )
-
-            3 -> ReturnDistScreen(
-                viewModel = returnDistViewModel,
                 updateAvailable = updateState.updateAvailable,
                 onUpdateClick = { updateViewModel.openDialog() },
                 modifier = Modifier.padding(innerPadding)
