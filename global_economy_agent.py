@@ -78,7 +78,10 @@ import macro_regime_network as mrn
 BASE_DIR = Path(__file__).resolve().parent
 mrn.load_dotenv(BASE_DIR / ".env")
 
-DEFAULT_DEST_ID = (os.environ.get("GLOBAL_ECON_SHEET_ID") or "").strip()
+DEFAULT_DEST_ID = (
+    os.environ.get("GLOBAL_ECON_SHEET_ID")
+    or "1znxRs3bddw1tFP7ePfYYPT9KlO-0YCvMKIjG6H7GMpc"
+).strip()
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
@@ -2004,44 +2007,218 @@ def build_central_banks_news_tab(payload: dict[str, Any]) -> list[list[Any]]:
 
 
 def build_visual_dashboard_tab(payload: dict[str, Any]) -> tuple[list[list[Any]], dict[str, Any]]:
+    """Build compact plotting tables for 6 native embedded Google Sheets charts on Visual_Dashboard."""
     rows: list[list[Any]] = [
-        ["Agent 10 — Global & Malaysia Economic Conditions Visual Dashboard", "", "", "", "", "", "", "", "", "", "", ""],
-        [f"As of {payload['latest_date']} | Global Health: {payload['overview']['global_health_score']}/100 ({payload['overview']['global_regime_label']})", "", "", "", "", "", "", "", "", "", "", ""],
+        ["Agent 10 — Global & Malaysia Economic Conditions Visual Dashboard (6 Native Charts)", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+        [f"As of {payload['latest_date']} | Global Health: {payload['overview']['global_health_score']}/100 ({payload['overview']['global_regime_label']})", "", "", "", "", "", "", "", "", "", "", "", "", ""],
     ]
-    while len(rows) < 62:
-        rows.append([""] * 12)
+    # Reserve rows 3..64 for 3x2 chart grid, then place clean chart backing tables starting at row 66 (0-indexed 65)
+    while len(rows) < 65:
+        rows.append([""] * 14)
     meta: dict[str, Any] = {}
 
+    # Table 1: 12-Country Health Score, GDP Growth, CPI Inflation, Real Policy Rate (cols A..E)
     t1_sr = len(rows)
-    rows.append(["Country", "Health_Score", "GDP_YoY", "CPI_YoY", "Real_Policy_Rate"])
+    rows.append(["Country", "Health_Score", "GDP_YoY_Pct", "CPI_YoY_Pct", "Real_Policy_Rate"])
     for c in sorted(payload["countries"], key=lambda x: x["health_rank"]):
         rows.append([c["short_name"], c["health_score"], c["gdp_growth_yoy"], c["cpi_yoy"], c["real_policy_rate_pct"]])
     meta["t1"] = (t1_sr, len(rows))
     rows.append([])
 
+    # Table 2: Malaysia Quarterly Real GDP Trajectory (16Q DOSM, cols A..C)
     t2_sr = len(rows)
     rows.append(["Malaysia_Quarter", "GDP_YoY_Pct", "GDP_QoQ_Pct"])
     for q in payload["malaysia_spotlight"].get("gdp_quarterly", []):
         rows.append([q["quarter"], q["yoy_pct"], q["qoq_pct"]])
     meta["t2"] = (t2_sr, len(rows))
+    rows.append([])
+
+    # Table 3: Malaysia Supply Sectors & Demand Growth YoY % (DOSM, cols A..B)
+    t3_sr = len(rows)
+    rows.append(["Malaysia_Sector_Driver", "YoY_Growth_Pct"])
+    for s in payload["malaysia_spotlight"].get("supply_sectors", []):
+        rows.append([f"Supply: {s['label']}", s["yoy_pct"]])
+    for d in payload["malaysia_spotlight"].get("demand_components", []):
+        rows.append([f"Demand: {d['label']}", d["yoy_pct"]])
+    meta["t3"] = (t3_sr, len(rows))
+    rows.append([])
+
+    # Table 4: 5Y Monthly CPI & Policy Rates for Key Benchmarks (MY, US, CN, SG, EU, JP; cols A..M)
+    ts = payload["time_series"]
+    cpi_dates = ts.get("cpi_dates", [])
+    pol_dates = ts.get("policy_dates", [])
+    key_ctys = ["MY", "US", "CN", "SG", "EU", "JP"]
+    t4_sr = len(rows)
+    rows.append([
+        "Month",
+        "CPI_MY", "CPI_US", "CPI_CN", "CPI_SG", "CPI_EU", "CPI_JP",
+        "Rate_MY", "Rate_US", "Rate_CN", "Rate_SG", "Rate_EU", "Rate_JP",
+    ])
+    for i, d_str in enumerate(cpi_dates):
+        rec: list[Any] = [d_str[:7]]
+        for cc in key_ctys:
+            arr = ts.get("cpi_yoy", {}).get(cc, [])
+            rec.append(arr[i] if i < len(arr) else "")
+        for cc in key_ctys:
+            arr = ts.get("policy_rates", {}).get(cc, [])
+            rec.append(arr[i] if (i < len(pol_dates) and i < len(arr)) else "")
+        rows.append(rec)
+    meta["t4"] = (t4_sr, len(rows))
+
     return mrn.normalize_rect(rows), meta
+
+
+def build_color_scale_specs(tab_rows_map: dict[str, list[list[str]]]) -> list[dict[str, Any]]:
+    rules: list[dict[str, Any]] = []
+
+    def add_rg(tab: str, sr: int, er: int, sc: int, ec: int, vmin: float, vmid: float, vmax: float) -> None:
+        if er > sr:
+            rules.append({
+                "tab": tab, "start_row": sr, "end_row": er, "start_col": sc, "end_col": ec,
+                "min_val": vmin, "mid_val": vmid, "max_val": vmax,
+                "min_hex": "#F8696B", "mid_hex": "#FFFFFF", "max_hex": "#63BE7B",
+            })
+
+    def add_risk(tab: str, sr: int, er: int, sc: int, ec: int, vmin: float, vmid: float, vmax: float) -> None:
+        if er > sr:
+            rules.append({
+                "tab": tab, "start_row": sr, "end_row": er, "start_col": sc, "end_col": ec,
+                "min_val": vmin, "mid_val": vmid, "max_val": vmax,
+                "min_hex": "#63BE7B", "mid_hex": "#FFEB84", "max_hex": "#F8696B",
+            })
+
+    sc = tab_rows_map.get("Country_Scorecards", [])
+    if len(sc) > 3:
+        n_end = len(sc)
+        # Col E (4): Health_Score
+        add_rg("Country_Scorecards", 3, n_end, 4, 5, 45.0, 65.0, 80.0)
+        # Col G (6): GDP_YoY_Pct
+        add_rg("Country_Scorecards", 3, n_end, 6, 7, 0.0, 2.5, 6.0)
+        # Col H (7): CPI_YoY_Pct (higher = inflation pressure)
+        add_risk("Country_Scorecards", 3, n_end, 7, 8, 1.5, 2.8, 5.0)
+        # Col K (10): Real_Rate_Pct
+        add_rg("Country_Scorecards", 3, n_end, 10, 11, -1.5, 1.0, 3.0)
+        # Col L (11): Curr_Acct_GDP
+        add_rg("Country_Scorecards", 3, n_end, 11, 12, -4.0, 0.0, 6.0)
+        # Col M (12): Gov_Debt_GDP (higher = fiscal risk)
+        add_risk("Country_Scorecards", 3, n_end, 12, 13, 45.0, 85.0, 160.0)
+        # Cols N..P (13..16): Equity_1Y, FX_1Y, Property_YoY
+        add_rg("Country_Scorecards", 3, n_end, 13, 16, -15.0, 0.0, 25.0)
+
+    my_rows = tab_rows_map.get("Malaysia_Deep_Dive", [])
+    if my_rows:
+        # Highlight Supply Sectors YoY % (col C = 2)
+        s1 = next((i for i, r in enumerate(my_rows) if r and r[0] == "Sector"), None)
+        s2 = next((i for i, r in enumerate(my_rows) if r and r[0] == "Component"), None)
+        s3 = next((i for i, r in enumerate(my_rows) if r and r[0] == "SITC_Section"), None)
+        if s1 is not None and s2 is not None and s2 - 2 > s1 + 1:
+            add_rg("Malaysia_Deep_Dive", s1 + 1, s2 - 2, 2, 4, -6.0, 2.0, 10.0)
+        if s2 is not None and s3 is not None and s3 - 2 > s2 + 1:
+            add_rg("Malaysia_Deep_Dive", s2 + 1, s3 - 2, 2, 4, -5.0, 3.0, 15.0)
+
+    return rules
+
+
+def build_chart_specs(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    t1_sr, t1_er = meta["t1"]
+    t2_sr, t2_er = meta["t2"]
+    t3_sr, t3_er = meta["t3"]
+    t4_sr, t4_er = meta["t4"]
+
+    return [
+        # Row 1 Left: 12-Country Economic Health Ranking
+        {
+            "target_tab": "Visual_Dashboard", "anchor_row": 2, "anchor_col": 0,
+            "chart_type": "BAR", "title": "Global Economic Health Score Ranking (12 Major Economies, 0-100)",
+            "width": 660, "height": 360, "x_title": "Composite Health Score (0-100)",
+            "domain": {"tab": "Visual_Dashboard", "sr": t1_sr, "er": t1_er, "sc": 0, "ec": 1},
+            "series": [
+                {"tab": "Visual_Dashboard", "sr": t1_sr, "er": t1_er, "sc": 1, "ec": 2, "color": "#1F4E78"},
+            ],
+        },
+        # Row 1 Right: Real GDP Growth vs Headline CPI Inflation by Country
+        {
+            "target_tab": "Visual_Dashboard", "anchor_row": 2, "anchor_col": 7,
+            "chart_type": "COLUMN", "title": "Real GDP Growth vs Headline CPI Inflation (%) — 12 Economies",
+            "width": 660, "height": 360, "y_left_title": "YoY (%)",
+            "domain": {"tab": "Visual_Dashboard", "sr": t1_sr, "er": t1_er, "sc": 0, "ec": 1},
+            "series": [
+                {"tab": "Visual_Dashboard", "sr": t1_sr, "er": t1_er, "sc": 2, "ec": 3, "color": "#22C55E"},
+                {"tab": "Visual_Dashboard", "sr": t1_sr, "er": t1_er, "sc": 3, "ec": 4, "color": "#F59E0B"},
+            ],
+        },
+        # Row 2 Left: Malaysia Quarterly Real GDP Trajectory (DOSM)
+        {
+            "target_tab": "Visual_Dashboard", "anchor_row": 22, "anchor_col": 0,
+            "chart_type": "LINE", "title": "Malaysia Quarterly Real GDP Trajectory — YoY & QoQ % (DOSM)",
+            "width": 660, "height": 360, "x_title": "Quarter", "y_left_title": "Growth (%)",
+            "domain": {"tab": "Visual_Dashboard", "sr": t2_sr, "er": t2_er, "sc": 0, "ec": 1},
+            "series": [
+                {"tab": "Visual_Dashboard", "sr": t2_sr, "er": t2_er, "sc": 1, "ec": 2, "color": "#22C55E", "line_width": 3},
+                {"tab": "Visual_Dashboard", "sr": t2_sr, "er": t2_er, "sc": 2, "ec": 3, "color": "#38BDF8", "line_width": 2, "dashed": True},
+            ],
+        },
+        # Row 2 Right: Malaysia Supply Sectors & Demand Drivers YoY %
+        {
+            "target_tab": "Visual_Dashboard", "anchor_row": 22, "anchor_col": 7,
+            "chart_type": "BAR", "title": "Malaysia GDP Supply Sectors & Demand Components (YoY % — DOSM)",
+            "width": 660, "height": 360, "x_title": "YoY Growth (%)",
+            "domain": {"tab": "Visual_Dashboard", "sr": t3_sr, "er": t3_er, "sc": 0, "ec": 1},
+            "series": [
+                {"tab": "Visual_Dashboard", "sr": t3_sr, "er": t3_er, "sc": 1, "ec": 2, "color": "#0EA5E9"},
+            ],
+        },
+        # Row 3 Left: Cross-Country Monthly CPI Inflation (MY, US, CN, SG, EU, JP)
+        {
+            "target_tab": "Visual_Dashboard", "anchor_row": 42, "anchor_col": 0,
+            "chart_type": "LINE", "title": "Monthly Headline CPI Inflation (%) — MY, US, CN, SG, EU & JP (5Y)",
+            "width": 660, "height": 360, "x_title": "Month", "y_left_title": "CPI YoY (%)",
+            "domain": {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 0, "ec": 1},
+            "series": [
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 1, "ec": 2, "color": "#22C55E", "line_width": 3},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 2, "ec": 3, "color": "#38BDF8", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 3, "ec": 4, "color": "#F43F5E", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 4, "ec": 5, "color": "#14B8A6", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 5, "ec": 6, "color": "#F59E0B", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 6, "ec": 7, "color": "#A855F7", "line_width": 2},
+            ],
+        },
+        # Row 3 Right: Cross-Country Central Bank Policy Rates (MY OPR, Fed, PBOC, SORA, ECB, BOJ)
+        {
+            "target_tab": "Visual_Dashboard", "anchor_row": 42, "anchor_col": 7,
+            "chart_type": "LINE", "title": "Central Bank Policy Rates (%) — MY OPR, Fed, PBOC, SORA, ECB & BOJ (5Y)",
+            "width": 660, "height": 360, "x_title": "Month", "y_left_title": "Policy Rate (%)",
+            "domain": {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 0, "ec": 1},
+            "series": [
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 7, "ec": 8, "color": "#22C55E", "line_width": 3},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 8, "ec": 9, "color": "#38BDF8", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 9, "ec": 10, "color": "#F43F5E", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 10, "ec": 11, "color": "#14B8A6", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 11, "ec": 12, "color": "#F59E0B", "line_width": 2},
+                {"tab": "Visual_Dashboard", "sr": t4_sr, "er": t4_er, "sc": 12, "ec": 13, "color": "#A855F7", "line_width": 2},
+            ],
+        },
+    ]
 
 
 def publish_agent10_to_sheets(
     dest_id: str,
     tab_specs: list[tuple[str, Path, bool, bool]],
+    color_scales: list[dict[str, Any]],
+    chart_specs: list[dict[str, Any]],
     backend: str = "auto",
 ) -> None:
     if not dest_id:
-        return
+        raise ValueError("Agent 10 destination Google Sheet ID is empty. Pass --dest-id or set GLOBAL_ECON_SHEET_ID.")
     chosen = mrn.resolve_backend(backend)
-    print(f"[6/6] Publishing {len(tab_specs)} Agent 10 tabs via {chosen} -> {dest_id}", flush=True)
+    print(f"[6/6] Publishing {len(tab_specs)} Agent 10 tabs + heatmaps + {len(chart_specs)} charts via {chosen} -> {dest_id}", flush=True)
     if chosen == "webapp":
         for tab_idx, (tab_name, csv_path, freeze_col_a, is_multi) in enumerate(tab_specs):
             with csv_path.open("r", encoding="utf-8", newline="") as f:
                 all_rows = list(csv.reader(f))
             n_rows = len(all_rows)
             n_cols = max((len(r) for r in all_rows), default=1)
+            print(f"  Uploading '{tab_name}' ({n_rows} rows x {n_cols} cols)...", flush=True)
             mrn.call_apps_script({
                 "action": "prepare_tab", "dest_id": dest_id, "tab_name": tab_name,
                 "rename_sheet1": tab_idx == 0, "rows": n_rows, "cols": n_cols,
@@ -2070,6 +2247,15 @@ def publish_agent10_to_sheets(
                 "n_cols": n_cols, "freeze_col_a": freeze_col_a,
                 "section_rows": sec_rows, "subheader_rows": sub_rows,
             })
+        if color_scales:
+            mrn.call_apps_script({"action": "apply_color_scales", "dest_id": dest_id, "rules": color_scales})
+            print(f"  Applied {len(color_scales)} heatmap color scale rules.", flush=True)
+        if chart_specs:
+            mrn.call_apps_script({"action": "rebuild_charts", "dest_id": dest_id, "charts": chart_specs})
+            print(f"  Built {len(chart_specs)} native charts on Visual_Dashboard.", flush=True)
+        return
+
+    mrn.publish_to_sheets(dest_id, tab_specs, color_scales, chart_specs, backend=chosen)
 
 
 # =============================================================================
@@ -2121,7 +2307,7 @@ def main() -> None:
     p_json = out_dir / "global_economy.json"
 
     exec_rows = build_executive_summary_tab(payload, args.dest_id)
-    dash_rows, _ = build_visual_dashboard_tab(payload)
+    dash_rows, dash_meta = build_visual_dashboard_tab(payload)
     sc_rows = build_country_scorecards_tab(payload)
     my_rows = build_malaysia_deep_dive_tab(payload)
     ts_df = build_time_series_df(payload)
@@ -2153,10 +2339,12 @@ def main() -> None:
 
     ov = payload["overview"]
     my = next(c for c in payload["countries"] if c["code"] == "MY")
+    tab_rows_map: dict[str, list[list[str]]] = {}
     print("\n=== AGENT 10 (GLOBAL & MALAYSIA ECONOMIC CONDITIONS) SUMMARY ===", flush=True)
     for tname, path, _, _ in tab_specs:
         with path.open("r", encoding="utf-8", newline="") as f:
             r_all = list(csv.reader(f))
+        tab_rows_map[tname] = r_all
         print(f"  - {tname:26s}: {len(r_all):4d} rows x {max((len(r) for r in r_all), default=0):2d} cols", flush=True)
     print(f"  - Mobile JSON feed          : {p_json.stat().st_size / 1024:.1f} KB", flush=True)
     print(f"  - Global Health Score       : {ov['global_health_score']:.1f}/100 ({ov['global_regime_label']})", flush=True)
@@ -2167,8 +2355,10 @@ def main() -> None:
         if not args.dest_id:
             print("[6/6] Skipping Google Sheets upload: GLOBAL_ECON_SHEET_ID not configured yet.", flush=True)
         else:
-            publish_agent10_to_sheets(args.dest_id, tab_specs, backend=args.backend)
-            print(f"Successfully published Agent 10 to Google Sheet: {args.dest_id}", flush=True)
+            color_scales = build_color_scale_specs(tab_rows_map)
+            chart_specs = build_chart_specs(dash_meta)
+            publish_agent10_to_sheets(args.dest_id, tab_specs, color_scales, chart_specs, backend=args.backend)
+            print(f"Successfully published Agent 10 (6 tabs + heatmaps + {len(chart_specs)} charts) to Google Sheet: {args.dest_id}", flush=True)
     else:
         print("[6/6] --skip-upload specified; local CSVs & JSON written without Google Sheets upload.", flush=True)
 

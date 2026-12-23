@@ -145,18 +145,18 @@ jobs:
             python ai_trends_agent.py --skip-upload
           fi
 
-      - name: "Agent 10: Run Global & Malaysia Economic Conditions (12 countries + DOSM/BNM + JSON)"
+      - name: "Agent 10: Run Global & Malaysia Economic Conditions (6 tabs + 6 charts + JSON)"
         if: ${{ inputs.skip_global_economy != true }}
         env:
           APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
           APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
           GLOBAL_ECON_SHEET_ID: ${{ secrets.GLOBAL_ECON_SHEET_ID }}
         run: |
-          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ] && [ -n "$GLOBAL_ECON_SHEET_ID" ]; then
-            echo "Running Agent 10 (global_economy_agent.py) -> Global & Malaysia Economic Conditions..."
+          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ]; then
+            echo "Running Agent 10 (global_economy_agent.py) -> 10. Global & Malaysia Economic Conditions..."
             python global_economy_agent.py --backend webapp
           else
-            echo "::notice::GLOBAL_ECON_SHEET_ID or Apps Script secrets not set. Running Agent 10 JSON & CSV build."
+            echo "::notice::Apps Script secrets not set. Running Agent 10 JSON & CSV build."
             python global_economy_agent.py --skip-upload
           fi
 
