@@ -20,6 +20,7 @@ financial-ml-preprocessing-agent/
 ├── data_exploration.py                   # Agent 3: Multi-asset PCA, Rolling PCA, Factor Analysis & Clustering
 ├── macro_regime_network.py               # Agent 7: EconMoE-Net v5 Macro Regime Network
 ├── ai_trends_agent.py                    # Agent 9: World AI Trends, Value-Chain & Frontier Intelligence
+├── global_economy_agent.py               # Agent 10: Global & Malaysia Economic Conditions Intelligence (12 economies + DOSM/BNM)
 ├── GEMINI.md                             # Antigravity workspace rule for auto-pushing edits
 ├── requirements.txt                      # Python dependencies
 ├── .env.example                          # Environment variable template
@@ -29,7 +30,9 @@ financial-ml-preprocessing-agent/
     │   └── financial_data_raw.csv        # Raw baseline dataset
     ├── processed/                        # Agent 2 outputs (gitignored; uploaded as Actions artifacts)
     ├── exploration/                      # Agent 3 outputs (gitignored; uploaded as Actions artifacts)
-    └── macro_regime/                     # Agent 7 outputs (gitignored; uploaded as Actions artifacts)
+    ├── macro_regime/                     # Agent 7 outputs (gitignored; uploaded as Actions artifacts)
+    ├── ai_trends/                        # Agent 9 outputs (gitignored; uploaded as Actions artifacts)
+    └── global_economy/                   # Agent 10 outputs (gitignored; uploaded as Actions artifacts)
 ```
 
 ## Prerequisites

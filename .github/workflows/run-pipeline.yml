@@ -1,4 +1,4 @@
-name: Daily Financial Data, ML, Exploration, Macro Regime & World AI Trends (Agents 1-3, 7 & 9)
+name: Daily Financial Data, ML, Exploration, Macro Regime, AI Trends & Global Economy (Agents 1-3, 7, 9 & 10)
 
 on:
   schedule:
@@ -31,6 +31,11 @@ on:
         type: boolean
       skip_ai_trends:
         description: "Skip Agent 9 World AI Trends & Intelligence"
+        required: false
+        default: false
+        type: boolean
+      skip_global_economy:
+        description: "Skip Agent 10 Global & Malaysia Economic Conditions"
         required: false
         default: false
         type: boolean
@@ -140,7 +145,22 @@ jobs:
             python ai_trends_agent.py --skip-upload
           fi
 
-      - name: Publish mobile JSON feeds (market_data, macro_regime & ai_trends) to data branch
+      - name: "Agent 10: Run Global & Malaysia Economic Conditions (12 countries + DOSM/BNM + JSON)"
+        if: ${{ inputs.skip_global_economy != true }}
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
+          GLOBAL_ECON_SHEET_ID: ${{ secrets.GLOBAL_ECON_SHEET_ID }}
+        run: |
+          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ] && [ -n "$GLOBAL_ECON_SHEET_ID" ]; then
+            echo "Running Agent 10 (global_economy_agent.py) -> Global & Malaysia Economic Conditions..."
+            python global_economy_agent.py --backend webapp
+          else
+            echo "::notice::GLOBAL_ECON_SHEET_ID or Apps Script secrets not set. Running Agent 10 JSON & CSV build."
+            python global_economy_agent.py --skip-upload
+          fi
+
+      - name: Publish mobile JSON feeds (market_data, macro_regime, ai_trends & global_economy) to data branch
         run: |
           TMP_DIR=$(mktemp -d)
           COPIED=0
@@ -154,6 +174,10 @@ jobs:
           fi
           if [ -f data/ai_trends/ai_trends.json ]; then
             cp data/ai_trends/ai_trends.json "$TMP_DIR/ai_trends.json"
+            COPIED=1
+          fi
+          if [ -f data/global_economy/global_economy.json ]; then
+            cp data/global_economy/global_economy.json "$TMP_DIR/global_economy.json"
             COPIED=1
           fi
           if [ "$COPIED" -eq 0 ]; then
@@ -206,4 +230,14 @@ jobs:
           path: |
             data/ai_trends/*.csv
             data/ai_trends/ai_trends.json
+          retention-days: 14
+
+      - name: Upload Global & Malaysia Economic Conditions outputs (Agent 10)
+        if: ${{ inputs.skip_global_economy != true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: global-economy-outputs
+          path: |
+            data/global_economy/*.csv
+            data/global_economy/global_economy.json
           retention-days: 14

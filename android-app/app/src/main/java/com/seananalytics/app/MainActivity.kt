@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.Icon
@@ -28,6 +29,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.seananalytics.app.ui.AiTrendsScreen
 import com.seananalytics.app.ui.AiTrendsViewModel
+import com.seananalytics.app.ui.GlobalEconomyScreen
+import com.seananalytics.app.ui.GlobalEconomyViewModel
 import com.seananalytics.app.ui.MacroRegimeScreen
 import com.seananalytics.app.ui.MacroRegimeViewModel
 import com.seananalytics.app.ui.MarketsScreen
@@ -60,6 +63,7 @@ fun SeanAnalyticsRoot(
     yieldCurveViewModel: YieldCurveViewModel = viewModel(),
     macroRegimeViewModel: MacroRegimeViewModel = viewModel(),
     aiTrendsViewModel: AiTrendsViewModel = viewModel(),
+    globalEconomyViewModel: GlobalEconomyViewModel = viewModel(),
     updateViewModel: UpdateViewModel = viewModel()
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -112,7 +116,14 @@ fun SeanAnalyticsRoot(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "World AI Trends") },
-                    label = { Text("AI Trends", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    label = { Text("AI", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    colors = navColors
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
+                    icon = { Icon(Icons.Rounded.Public, contentDescription = "Global Economy") },
+                    label = { Text("Economy", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = navColors
                 )
             }
@@ -140,8 +151,15 @@ fun SeanAnalyticsRoot(
                 modifier = Modifier.padding(innerPadding)
             )
 
-            else -> AiTrendsScreen(
+            3 -> AiTrendsScreen(
                 viewModel = aiTrendsViewModel,
+                updateAvailable = updateState.updateAvailable,
+                onUpdateClick = { updateViewModel.openDialog() },
+                modifier = Modifier.padding(innerPadding)
+            )
+
+            else -> GlobalEconomyScreen(
+                viewModel = globalEconomyViewModel,
                 updateAvailable = updateState.updateAvailable,
                 onUpdateClick = { updateViewModel.openDialog() },
                 modifier = Modifier.padding(innerPadding)
