@@ -229,7 +229,7 @@ fun MarketsScreen(
                                 )
                             ) {
                                 Text(
-                                    text = if (state.assetClass == AssetClass.INTEREST_RATES && mode == PriceMode.STANDARDIZED) {
+                                    text = if (state.selectedClass == AssetClass.INTEREST_RATES && mode == PriceMode.STANDARDIZED) {
                                         "Change (Δ pp)"
                                     } else {
                                         mode.label
