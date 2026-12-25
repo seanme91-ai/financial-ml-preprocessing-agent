@@ -120,6 +120,7 @@ jobs:
           APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
           DEST_SHEET_ID: ${{ secrets.DEST_SHEET_ID }}
           MACRO_REGIME_SHEET_ID: ${{ secrets.MACRO_REGIME_SHEET_ID }}
+          EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
         run: |
           if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ]; then
             echo "Running Agent 7 (macro_regime_network.py) via Apps Script -> 7. Macro Regime Networks..."
