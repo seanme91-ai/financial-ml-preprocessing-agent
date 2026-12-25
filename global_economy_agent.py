@@ -58,6 +58,7 @@ import math
 import os
 import re
 import shutil
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -380,13 +381,41 @@ def r2(val: float | None, dec: int = 2) -> float | None:
     return round(float(val), dec)
 
 
-def fetch_text(url: str, timeout: int = 14, extra_headers: dict[str, str] | None = None) -> str:
+def fmt_v(val: Any, spec: str = ".1f", suffix: str = "") -> str:
+    fv = safe_float(val)
+    if fv is None:
+        return "N/A"
+    return f"{format(fv, spec)}{suffix}"
+
+
+def fetch_text(
+    url: str,
+    timeout: int = 14,
+    extra_headers: dict[str, str] | None = None,
+    retries: int = 2,
+) -> str:
     headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
     if extra_headers:
         headers.update(extra_headers)
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    last_err: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            if exc.code in (429, 500, 502, 503, 504) and attempt < retries:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise
+        except Exception as exc:
+            last_err = exc
+            if attempt < retries:
+                time.sleep(1.2 * (attempt + 1))
+                continue
+            raise
+    raise RuntimeError(f"fetch_text failed for {url}: {last_err}")
 
 
 def clean_html_text(raw: str) -> str:
@@ -524,7 +553,7 @@ def fetch_bis_data(cache_dir: Path, skip_fetch: bool) -> dict[str, dict[str, dic
     def _one(item: tuple[str, str]) -> tuple[str, dict[str, dict[str, float]] | None]:
         key, url = item
         try:
-            txt = fetch_text(url, timeout=18)
+            txt = fetch_text(url, timeout=22, retries=3)
             df = pd.read_csv(io.StringIO(txt))
             area_col = "REF_AREA" if "REF_AREA" in df.columns else "BORROWERS_CTY"
             if area_col not in df.columns or "TIME_PERIOD" not in df.columns or "OBS_VALUE" not in df.columns:
@@ -544,11 +573,51 @@ def fetch_bis_data(cache_dir: Path, skip_fetch: bool) -> dict[str, dict[str, dic
             return key, None
 
     ok_count = 0
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=3) as ex:
         for key, res in ex.map(_one, endpoints.items()):
             if res is not None:
                 out[key] = res
                 ok_count += 1
+
+    # Fallback hydration from bundled Android snapshot when stats.bis.org has a temporary outage on a clean runner
+    if ok_count == 0 and not out:
+        fb_path = BASE_DIR / "android-app" / "app" / "src" / "main" / "assets" / "global_economy_fallback.json"
+        if fb_path.exists():
+            try:
+                fb = json.loads(fb_path.read_text(encoding="utf-8"))
+                ts = fb.get("time_series") or {}
+                for ts_date_k, ts_map_k, bis_k in (
+                    ("cpi_dates", "cpi_yoy", "cpi_yoy"),
+                    ("policy_dates", "policy_rates", "cbpol"),
+                    ("reer_dates", "reer", "reer"),
+                ):
+                    dates = ts.get(ts_date_k) or []
+                    smap = ts.get(ts_map_k) or {}
+                    per_cty: dict[str, dict[str, float]] = {}
+                    for cc, arr in smap.items():
+                        for d_str, v in zip(dates, arr):
+                            fv = safe_float(v)
+                            if fv is not None and d_str:
+                                per_cty.setdefault(cc, {})[str(d_str)[:7]] = fv
+                    if per_cty:
+                        out[bis_k] = per_cty
+                for c_rec in fb.get("countries") or []:
+                    cc = c_rec.get("code")
+                    if not cc:
+                        continue
+                    for c_field, bis_k, tp_field in (
+                        ("gov_debt_gdp", "gov_debt_gdp", "gov_debt_as_of"),
+                        ("private_credit_gdp", "priv_credit_gdp", "gov_debt_as_of"),
+                        ("credit_gap_pp", "credit_gap", "gov_debt_as_of"),
+                        ("property_yoy_pct", "spp_yoy", "gov_debt_as_of"),
+                    ):
+                        fv = safe_float(c_rec.get(c_field))
+                        tp = str(c_rec.get(tp_field) or "2026-Q2")
+                        if fv is not None:
+                            out.setdefault(bis_k, {}).setdefault(cc, {})[tp] = fv
+                print("  [fallback] Hydrated BIS macro baseline from bundled snapshot during BIS API outage.", flush=True)
+            except Exception as exc:
+                print(f"  [warn] Could not hydrate BIS fallback: {exc}", flush=True)
 
     # Merge nominal + market gov debt into unified gov_debt_gdp (prefer nominal where present, else market)
     merged_gov: dict[str, dict[str, float]] = {}
@@ -1742,38 +1811,48 @@ def compute_global_economy_analytics(
             "avg_eq_1y": r2(float(np.mean([x["equity_ret_1y"] for x in m_recs if x["equity_ret_1y"] is not None])), 1),
         })
 
-    # Executive Takeaways (Strictly data-driven from live numbers)
+    # Executive Takeaways (Strictly data-driven from live numbers; None-safe)
     my_r = rec_by_code["MY"]
     us_r = rec_by_code["US"]
     cn_r = rec_by_code["CN"]
     sg_r = rec_by_code["SG"]
+    id_r = rec_by_code["ID"]
     top_r = ranked[0]
     bot_r = ranked[-1]
+    real_range_str = (
+        f"real policy rates range from {min(real_vals):+.2f}% to {max(real_vals):+.2f}%."
+        if real_vals
+        else "central bank real rate spreads remain dispersed across DM and EM."
+    )
     takeaways = [
         (
-            f"Malaysia ({my_r['health_score']:.1f}/100, Rank #{my_r['health_rank']}/12) sits in {my_r['cycle_label']}: "
-            f"DOSM {my_r['gdp_as_of']} Real GDP grew {my_r['gdp_growth_yoy']:+.1f}% YoY with benign {my_r['cpi_yoy']:.2f}% CPI, "
-            f"BNM OPR at {my_r['policy_rate_pct']:.2f}% ({my_r['real_policy_rate_pct']:+.2f}% real), and USD/MYR at {my_r['fx_spot']:.4f} ({my_r['fx_ret_1y']:+.1f}% 1Y)."
+            f"Malaysia ({fmt_v(my_r['health_score'], '.1f')}/100, Rank #{my_r['health_rank']}/12) sits in {my_r['cycle_label']}: "
+            f"DOSM {my_r['gdp_as_of']} Real GDP grew {fmt_v(my_r['gdp_growth_yoy'], '+.1f', '%')} YoY with benign {fmt_v(my_r['cpi_yoy'], '.2f', '%')} CPI, "
+            f"BNM OPR at {fmt_v(my_r['policy_rate_pct'], '.2f', '%')} ({fmt_v(my_r['real_policy_rate_pct'], '+.2f', '%')} real), "
+            f"and USD/MYR at {fmt_v(my_r['fx_spot'], '.4f')} ({fmt_v(my_r['fx_ret_1y'], '+.1f', '%')} 1Y)."
         ),
         (
             f"Global Macro Pulse is {global_health:.1f}/100 ({g_regime_label}): GDP-weighted growth across major economies "
             f"stands at {global_gdp_growth:+.2f}% YoY with median CPI at {global_median_cpi:.2f}% and avg real policy rate {global_avg_real_rate:+.2f}%."
         ),
         (
-            f"Top macro health leader is {top_r['flag']} {top_r['name']} ({top_r['health_score']:.1f}/100, GDP {top_r['gdp_growth_yoy']:+.1f}%, CPI {top_r['cpi_yoy']:.2f}%), "
-            f"while {bot_r['flag']} {bot_r['name']} ({bot_r['health_score']:.1f}/100, GDP {bot_r['gdp_growth_yoy']:+.1f}%, CPI {bot_r['cpi_yoy']:.2f}%) faces the steepest cycle headwinds."
+            f"Top macro health leader is {top_r['flag']} {top_r['name']} ({fmt_v(top_r['health_score'], '.1f')}/100, "
+            f"GDP {fmt_v(top_r['gdp_growth_yoy'], '+.1f', '%')}, CPI {fmt_v(top_r['cpi_yoy'], '.2f', '%')}), "
+            f"while {bot_r['flag']} {bot_r['name']} ({fmt_v(bot_r['health_score'], '.1f')}/100, "
+            f"GDP {fmt_v(bot_r['gdp_growth_yoy'], '+.1f', '%')}, CPI {fmt_v(bot_r['cpi_yoy'], '.2f', '%')}) faces the steepest cycle headwinds."
         ),
         (
-            f"US vs China divergence: US GDP {us_r['gdp_growth_yoy']:+.1f}% / CPI {us_r['cpi_yoy']:.2f}% / Fed {us_r['policy_rate_pct']:.2f}% "
-            f"vs China GDP {cn_r['gdp_growth_yoy']:+.1f}% / CPI {cn_r['cpi_yoy']:.2f}% / PBOC {cn_r['policy_rate_pct']:.2f}% — driving Asia-Pacific FX & trade reallocation."
+            f"US vs China divergence: US GDP {fmt_v(us_r['gdp_growth_yoy'], '+.1f', '%')} / CPI {fmt_v(us_r['cpi_yoy'], '.2f', '%')} / Fed {fmt_v(us_r['policy_rate_pct'], '.2f', '%')} "
+            f"vs China GDP {fmt_v(cn_r['gdp_growth_yoy'], '+.1f', '%')} / CPI {fmt_v(cn_r['cpi_yoy'], '.2f', '%')} / PBOC {fmt_v(cn_r['policy_rate_pct'], '.2f', '%')} — driving Asia-Pacific FX & trade reallocation."
         ),
         (
-            f"ASEAN Peer Check: Malaysia ({my_r['health_score']:.1f}) vs Singapore ({sg_r['health_score']:.1f}, GDP {sg_r['gdp_growth_yoy']:+.1f}%, SORA {sg_r['policy_rate_pct']:.2f}%) "
-            f"& Indonesia ({rec_by_code['ID']['health_score']:.1f}, GDP {rec_by_code['ID']['gdp_growth_yoy']:+.1f}%, BI {rec_by_code['ID']['policy_rate_pct']:.2f}%)."
+            f"ASEAN Peer Check: Malaysia ({fmt_v(my_r['health_score'], '.1f')}) vs Singapore ({fmt_v(sg_r['health_score'], '.1f')}, "
+            f"GDP {fmt_v(sg_r['gdp_growth_yoy'], '+.1f', '%')}, SORA {fmt_v(sg_r['policy_rate_pct'], '.2f', '%')}) "
+            f"& Indonesia ({fmt_v(id_r['health_score'], '.1f')}, GDP {fmt_v(id_r['gdp_growth_yoy'], '+.1f', '%')}, BI {fmt_v(id_r['policy_rate_pct'], '.2f', '%')})."
         ),
         (
             f"Global Central Bank Policy Split: {easing_n} easing, {hold_n} on hold, {tightening_n} tightening over the past 12M; "
-            f"real policy rates range from {min(real_vals):+.2f}% to {max(real_vals):+.2f}%."
+            f"{real_range_str}"
         ),
     ]
 
@@ -1910,7 +1989,7 @@ def build_executive_summary_tab(payload: dict[str, Any], dest_id: str) -> list[l
         ["SECTION 1: GLOBAL & MALAYSIA MACRO PULSE", "", "", "", "", ""],
         ["Metric", "Value", "Context / Regime", "Benchmark / Detail", "", ""],
         ["Global Economic Health Score (0-100)", ov["global_health_score"], ov["global_regime_label"], f"GDP-Weighted ({ov['total_gdp_t_usd']}T USD across 12 economies)", "", ""],
-        ["Malaysia Economic Health Score (0-100)", my["health_score"], f"Rank #{my['health_rank']}/12 ({my['cycle_label']})", f"DOSM {my['gdp_as_of']} GDP {my['gdp_growth_yoy']:+.1f}% | CPI {my['cpi_yoy']:.2f}% | OPR {my['policy_rate_pct']:.2f}%", "", ""],
+        ["Malaysia Economic Health Score (0-100)", my["health_score"], f"Rank #{my['health_rank']}/12 ({my['cycle_label']})", f"DOSM {my['gdp_as_of']} GDP {fmt_v(my['gdp_growth_yoy'], '+.1f', '%')} | CPI {fmt_v(my['cpi_yoy'], '.2f', '%')} | OPR {fmt_v(my['policy_rate_pct'], '.2f', '%')}", "", ""],
         ["Global GDP-Weighted Growth (YoY %)", ov["global_gdp_growth_yoy"], "Major Economies", "World Bank + Live DOSM", "", ""],
         ["Global Median CPI Inflation (YoY %)", ov["global_median_cpi_yoy"], "Monthly BIS/DOSM", f"Avg Real Policy Rate: {ov['global_avg_real_rate']:+.2f}%", "", ""],
         ["Central Bank Stance Split (12M)", f"{ov['easing_count']} Easing / {ov['hold_count']} Hold / {ov['tightening_count']} Tightening", "Monetary Cycle", "BIS WS_CBPOL + BNM + Agent 2", "", ""],
@@ -2348,7 +2427,7 @@ def main() -> None:
         print(f"  - {tname:26s}: {len(r_all):4d} rows x {max((len(r) for r in r_all), default=0):2d} cols", flush=True)
     print(f"  - Mobile JSON feed          : {p_json.stat().st_size / 1024:.1f} KB", flush=True)
     print(f"  - Global Health Score       : {ov['global_health_score']:.1f}/100 ({ov['global_regime_label']})", flush=True)
-    print(f"  - Malaysia Spotlight        : #{my['health_rank']}/12 ({my['health_score']:.1f}/100) | {my['cycle_label']} | GDP {my['gdp_growth_yoy']:+.1f}% | CPI {my['cpi_yoy']:.2f}% | OPR {my['policy_rate_pct']:.2f}%", flush=True)
+    print(f"  - Malaysia Spotlight        : #{my['health_rank']}/12 ({fmt_v(my['health_score'], '.1f')}/100) | {my['cycle_label']} | GDP {fmt_v(my['gdp_growth_yoy'], '+.1f', '%')} | CPI {fmt_v(my['cpi_yoy'], '.2f', '%')} | OPR {fmt_v(my['policy_rate_pct'], '.2f', '%')}", flush=True)
     print("  - Top 5 Health Ranking      :", ", ".join(f"{c['code']}({c['health_score']})" for c in sorted(payload["countries"], key=lambda x: x["health_rank"])[:5]), flush=True)
 
     if not args.skip_upload:
