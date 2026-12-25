@@ -79,10 +79,7 @@ import macro_regime_network as mrn
 BASE_DIR = Path(__file__).resolve().parent
 mrn.load_dotenv(BASE_DIR / ".env")
 
-DEFAULT_DEST_ID = (
-    os.environ.get("GLOBAL_ECON_SHEET_ID")
-    or "1znxRs3bddw1tFP7ePfYYPT9KlO-0YCvMKIjG6H7GMpc"
-).strip()
+DEFAULT_DEST_ID = (os.environ.get("GLOBAL_ECON_SHEET_ID") or "").strip()
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"

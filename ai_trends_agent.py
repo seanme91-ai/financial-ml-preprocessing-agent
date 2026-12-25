@@ -69,10 +69,7 @@ import macro_regime_network as mrn
 BASE_DIR = Path(__file__).resolve().parent
 mrn.load_dotenv(BASE_DIR / ".env")
 
-DEFAULT_DEST_ID = (
-    os.environ.get("AI_TRENDS_SHEET_ID")
-    or "14mcHfsAA28Z3TNsHeiwLBwJyY4b096-sKnVQ5URRLSU"
-).strip()
+DEFAULT_DEST_ID = (os.environ.get("AI_TRENDS_SHEET_ID") or "").strip()
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 SeanAnalytics-Agent9/1.0"
 CHATGPT_LAUNCH_DATE = "2022-11-30"
 

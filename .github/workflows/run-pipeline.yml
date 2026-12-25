@@ -122,11 +122,11 @@ jobs:
           MACRO_REGIME_SHEET_ID: ${{ secrets.MACRO_REGIME_SHEET_ID }}
           EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
         run: |
-          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ]; then
+          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ] && [ -n "$MACRO_REGIME_SHEET_ID" ]; then
             echo "Running Agent 7 (macro_regime_network.py) via Apps Script -> 7. Macro Regime Networks..."
             python macro_regime_network.py --skip-fetch --backend webapp
           else
-            echo "::notice::Apps Script secrets not set. Running Agent 7 offline verification."
+            echo "::notice::Apps Script or MACRO_REGIME_SHEET_ID secrets not set. Running Agent 7 offline verification."
             python macro_regime_network.py --skip-fetch --skip-upload
           fi
 
@@ -138,11 +138,11 @@ jobs:
           AI_TRENDS_SHEET_ID: ${{ secrets.AI_TRENDS_SHEET_ID }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ]; then
+          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ] && [ -n "$AI_TRENDS_SHEET_ID" ]; then
             echo "Running Agent 9 (ai_trends_agent.py) -> World AI Trends & Intelligence..."
             python ai_trends_agent.py --backend webapp
           else
-            echo "::notice::Apps Script secrets not set. Running Agent 9 JSON & CSV build."
+            echo "::notice::Apps Script or AI_TRENDS_SHEET_ID secrets not set. Running Agent 9 JSON & CSV build."
             python ai_trends_agent.py --skip-upload
           fi
 
@@ -153,11 +153,11 @@ jobs:
           APPS_SCRIPT_TOKEN: ${{ secrets.APPS_SCRIPT_TOKEN }}
           GLOBAL_ECON_SHEET_ID: ${{ secrets.GLOBAL_ECON_SHEET_ID }}
         run: |
-          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ]; then
+          if [ -n "$APPS_SCRIPT_URL" ] && [ -n "$APPS_SCRIPT_TOKEN" ] && [ -n "$GLOBAL_ECON_SHEET_ID" ]; then
             echo "Running Agent 10 (global_economy_agent.py) -> 10. Global & Malaysia Economic Conditions..."
             python global_economy_agent.py --backend webapp
           else
-            echo "::notice::Apps Script secrets not set. Running Agent 10 JSON & CSV build."
+            echo "::notice::Apps Script or GLOBAL_ECON_SHEET_ID secrets not set. Running Agent 10 JSON & CSV build."
             python global_economy_agent.py --skip-upload
           fi
 

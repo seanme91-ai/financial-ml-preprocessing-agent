@@ -85,10 +85,7 @@ def load_dotenv(env_path: Path) -> None:
 load_dotenv(BASE_DIR / ".env")
 
 DEFAULT_AGENT2_ID = (os.environ.get("DEST_SHEET_ID") or "").strip()
-DEFAULT_DEST_ID = (
-    os.environ.get("MACRO_REGIME_SHEET_ID")
-    or "1jpmg7qnrpGbpVBg4NHV8JNYoZXnYerFF-drJ695ujK8"
-).strip()
+DEFAULT_DEST_ID = (os.environ.get("MACRO_REGIME_SHEET_ID") or "").strip()
 
 SUBHEADER_TOKENS = {
     "Metric",
@@ -1897,6 +1894,25 @@ def _parse_eia_weekly_html(url: str, name: str) -> pd.Series:
     return pd.Series(recs, name=name, dtype=np.float64).sort_index()
 
 
+def _fetch_fred_csv_series(fred_id: str, name: str, timeout: int = 20) -> pd.Series:
+    """Download an official FRED series via fredgraph.csv (default urllib UA avoids WAF tarpit)."""
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fred_id}"
+    with urllib.request.urlopen(url, timeout=timeout) as resp:
+        txt = resp.read().decode("utf-8", errors="replace")
+    if "<html" in txt[:300].lower():
+        raise RuntimeError(f"FRED {fred_id} returned HTML (series may not exist on FRED)")
+    df = pd.read_csv(io.StringIO(txt))
+    if df.shape[1] < 2:
+        return pd.Series(dtype=np.float64, name=name)
+    df.columns = ["date", "val"]
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df["val"] = pd.to_numeric(df["val"], errors="coerce")
+    df = df.dropna(subset=["date", "val"]).sort_values("date")
+    if df.empty:
+        return pd.Series(dtype=np.float64, name=name)
+    return pd.Series(df["val"].to_numpy(dtype=np.float64), index=df["date"], name=name)
+
+
 def _fetch_eia_weekly_df() -> pd.DataFrame:
     # Optional official EIA Open Data API v2 support (set EIA_API_KEY env var / GitHub secret if dnav returns HTTP 403)
     eia_api_key = os.environ.get("EIA_API_KEY", "").strip()
@@ -1950,6 +1966,26 @@ def _fetch_eia_weekly_df() -> pd.DataFrame:
                 series_map[k] = s
         except Exception as exc:
             print(f"  [WARN] EIA {k} fetch skipped: {exc}", flush=True)
+    if series_map:
+        return pd.DataFrame(series_map).sort_index()
+
+    # Tier 3: Try official FRED mirrors if both EIA API v2 and dnav return HTTP 403
+    fred_eia_ids = {
+        "eia_crude_stocks": "WCESTUS1",
+        "eia_gasoline_stocks": "WGTSTUS1",
+        "eia_distillate_stocks": "WDISTUS1",
+        "eia_crude_exports": "WCREXUS2",
+        "eia_crude_imports": "WCRIMUS2",
+        "eia_ng_storage": "NW2_EPG0_SWO_R48_BCF",
+    }
+    for k, fid in fred_eia_ids.items():
+        try:
+            s = _fetch_fred_csv_series(fid, k, timeout=18)
+            if len(s) > 0:
+                series_map[k] = s
+                print(f"  [fallback] Loaded {k} from FRED {fid} ({len(s)} rows, latest {s.index.max():%Y-%m-%d}).", flush=True)
+        except Exception as exc:
+            print(f"  [WARN] FRED mirror {fid} ({k}) unavailable: {exc}", flush=True)
     return pd.DataFrame(series_map).sort_index() if series_map else pd.DataFrame()
 
 
@@ -2152,6 +2188,19 @@ def _fetch_chicago_nfci_df() -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def _fetch_nfci_fred_df() -> pd.DataFrame:
+    """Official FRED mirrors for Chicago Fed Weekly NFCI, ANFCI & Credit subindex."""
+    smap: dict[str, pd.Series] = {}
+    for col_name, fred_id in (("NFCI", "NFCI"), ("Credit", "NFCICREDIT"), ("ANFCI", "ANFCI")):
+        try:
+            s = _fetch_fred_csv_series(fred_id, col_name, timeout=20)
+            if not s.empty:
+                smap[col_name] = s
+        except Exception as exc:
+            print(f"  [WARN] FRED {fred_id} fetch skipped: {exc}", flush=True)
+    return pd.DataFrame(smap).sort_index() if smap else pd.DataFrame()
+
+
 def _fetch_commodity_fx_df() -> pd.DataFrame:
     """Yahoo Finance commodity-producer currencies: USD/BRL (BRL=X), AUD/USD (AUDUSD=X), USD/CLP (CLP=X)."""
     import yfinance as yf  # local lazy import
@@ -2199,6 +2248,15 @@ def load_v5_external_states(
         if not cred_df.empty:
             cred_df.to_csv(p_cred)
         nfci_df = _fetch_chicago_nfci_df()
+        today_ts = pd.Timestamp(datetime.now(timezone.utc).date())
+        cf_stale = nfci_df.empty or int((today_ts - nfci_df.index.max()).days) > 21
+        if cf_stale:
+            cf_last = nfci_df.index.max().strftime("%Y-%m-%d") if not nfci_df.empty else "empty"
+            print(f"  [fallback] Chicago Fed CSV stale/empty ({cf_last}); fetching official FRED NFCI & NFCICREDIT...", flush=True)
+            fred_nfci = _fetch_nfci_fred_df()
+            if not fred_nfci.empty and (nfci_df.empty or fred_nfci.index.max() > nfci_df.index.max()):
+                print(f"  [fallback] Using FRED NFCI/NFCICREDIT ({len(fred_nfci)} rows, latest {fred_nfci.index.max():%Y-%m-%d}).", flush=True)
+                nfci_df = fred_nfci
         if not nfci_df.empty:
             nfci_df.to_csv(p_nfci)
         cfx_df = _fetch_commodity_fx_df()
@@ -3736,7 +3794,7 @@ def main() -> None:
         "yahoo_v4_extras": _feed_stat(yf_v4_df, 10),
         "bis_reer_monthly": _feed_stat(reer_df, 90, "+1m pub lag"),
         "bis_credit_quarterly": _feed_stat(cred_df, 280, "+2Q pub lag"),
-        "chicago_nfci_weekly": _feed_stat(nfci_df, 21, "Chicago Fed CSV may pause; check FRED NFCI"),
+        "chicago_nfci_weekly": _feed_stat(nfci_df, 21, "Chicago Fed CSV / FRED NFCI+NFCICREDIT"),
         "yahoo_producer_fx": _feed_stat(cfx_df, 10),
         "us_hy_oas_fred": {
             "rows": int(len(hy_valid)),
@@ -4102,8 +4160,11 @@ def main() -> None:
     print(f"  Live Trailing 1Y Regime ({latest_dt.date()}): {live_diag['primary_regime']} ({live_diag['primary_prob_pct']}%) | Secondary: {live_diag['secondary_regime']} ({live_diag['secondary_prob_pct']}%)")
 
     if not args.skip_upload:
-        publish_to_sheets(args.dest_id, tab_specs, color_scales, chart_specs, backend=args.backend)
-        print("\n[DONE] Agent 7 Macro Regime Networks published to Google Sheets!")
+        if not args.dest_id:
+            print("\n[SKIP] MACRO_REGIME_SHEET_ID not configured; local CSVs & JSON saved without Google Sheets upload.")
+        else:
+            publish_to_sheets(args.dest_id, tab_specs, color_scales, chart_specs, backend=args.backend)
+            print("\n[DONE] Agent 7 Macro Regime Networks published to Google Sheets!")
     else:
         print("\n[DONE] Agent 7 local verification complete (--skip-upload specified).")
 
