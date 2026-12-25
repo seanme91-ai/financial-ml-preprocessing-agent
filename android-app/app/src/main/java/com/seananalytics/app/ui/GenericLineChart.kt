@@ -179,18 +179,20 @@ fun GenericMultiLineChart(
         Spacer(modifier = Modifier.height(8.dp))
 
         val stride = remember(dates.size) { max(1, dates.size / 260) }
-        val yAxisPaint = remember {
+        val yTextPx = with(androidx.compose.ui.platform.LocalDensity.current) { 9.5.sp.toPx() }
+        val xTextPx = with(androidx.compose.ui.platform.LocalDensity.current) { 9.sp.toPx() }
+        val yAxisPaint = remember(yTextPx) {
             Paint().apply {
                 color = android.graphics.Color.parseColor("#94A3B8")
-                textSize = 26f
+                textSize = yTextPx
                 isAntiAlias = true
                 textAlign = Paint.Align.RIGHT
             }
         }
-        val xAxisPaint = remember {
+        val xAxisPaint = remember(xTextPx) {
             Paint().apply {
                 color = android.graphics.Color.parseColor("#94A3B8")
-                textSize = 25f
+                textSize = xTextPx
                 isAntiAlias = true
                 textAlign = Paint.Align.CENTER
             }

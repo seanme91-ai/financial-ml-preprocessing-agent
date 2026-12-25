@@ -504,7 +504,7 @@ fun YieldCurveScreen(
                         else -> {
                             YieldCurveChart(
                                 curves = state.curves,
-                                resetKey = Triple(state.mode, state.selectedDateIndex, state.selectedHistoryCountry)
+                                resetKey = listOf(state.mode, state.selectedDateIndex, state.selectedHistoryCountry, state.selectedCountries, state.enabledHorizons)
                             )
                         }
                     }

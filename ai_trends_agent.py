@@ -170,7 +170,8 @@ BENCHMARK_TICKERS: list[str] = ["^GSPC", "^IXIC", "QQQ", "RSP"]
 
 # FRED series for US AI CapEx, Tech Manufacturing, Productivity & Power Demand
 FRED_AI_SERIES: dict[str, tuple[str, str, str, int]] = {
-    "info_equip_capex": ("Y033RC1Q027SBEA", "US Info Processing Equip Inv", "B USD", 4),
+    # Layer 1: US Nonresidential Equipment Investment (Y033RC1Q027SBEA) + Software + R&D + Productivity + Semi + Power
+    "info_equip_capex": ("Y033RC1Q027SBEA", "US Nonres Equipment Inv", "B USD", 4),
     "software_capex": ("B985RC1Q027SBEA", "US Software Investment", "B USD", 4),
     "rd_capex": ("Y006RC1Q027SBEA", "US R&D Investment", "B USD", 4),
     "labor_prod": ("OPHNFB", "US Nonfarm Labor Productivity", "Index", 4),
@@ -284,8 +285,14 @@ RISK_WORDS = (
     "bubble", "risk", "ban", "restrict", "export control", "lawsuit", "sued", "shortage",
     "bottleneck", "delay", "warning", "overbuilt", "crash", "selloff", "slump", "layoff",
     "antitrust", "probe", "investigation", "security flaw", "vulnerability", "hallucinat",
-    "backlash", "concern", "warning", "sanction", "power crunch", "grid strain", "overvalued",
+    "backlash", "concern", "sanction", "power crunch", "grid strain", "overvalued",
 )
+
+
+def _kw_match(text_low: str, kw: str) -> bool:
+    if len(kw) <= 3 and kw.isalpha():
+        return bool(re.search(rf"\b{re.escape(kw)}\b", text_low))
+    return kw in text_low
 
 
 # =============================================================================
@@ -315,13 +322,26 @@ def r2(val: float | None, dec: int = 2) -> float | None:
     return round(float(val), dec)
 
 
-def fetch_text(url: str, timeout: int = 12, extra_headers: dict[str, str] | None = None) -> str:
+def fetch_text(url: str, timeout: int = 12, extra_headers: dict[str, str] | None = None, max_retries: int = 3) -> str:
     headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
     if extra_headers:
         headers.update(extra_headers)
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    last_exc: Exception | None = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == max_retries:
+                raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt == max_retries:
+                raise
+        time.sleep(1.5 * attempt)
+    raise RuntimeError(f"GET failed for {url}: {last_exc}")
 
 
 def clean_html_text(raw: str) -> str:
@@ -405,17 +425,28 @@ def fetch_ticker_fundamentals(cache_dir: Path, skip_fetch: bool) -> dict[str, di
         except Exception:
             return spec.ticker, {}
 
+    cached_fund: dict[str, dict[str, Any]] = {}
+    if cache_path.exists():
+        try:
+            cached_fund = json.loads(cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            cached_fund = {}
     with ThreadPoolExecutor(max_workers=8) as ex:
         for ticker, rec in ex.map(_one, AI_TICKERS):
-            out[ticker] = rec
+            if rec and any(v is not None for v in rec.values()):
+                out[ticker] = rec
+            elif ticker in cached_fund:
+                out[ticker] = cached_fund[ticker]
+            else:
+                out[ticker] = rec
 
     valid_pe = sum(1 for v in out.values() if v.get("fwd_pe") is not None)
     print(f"  Fundamentals loaded: {valid_pe}/{len(AI_TICKERS)} tickers with Forward P/E", flush=True)
     if valid_pe > 0:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(out, indent=2), encoding="utf-8")
-    elif cache_path.exists():
-        return json.loads(cache_path.read_text(encoding="utf-8"))
+    elif cached_fund:
+        return cached_fund
     return out
 
 
@@ -777,15 +808,15 @@ def fetch_huggingface_intelligence() -> dict[str, Any]:
 
 def _classify_gh_repo(name: str, desc: str) -> str:
     txt = f"{name} {desc}".lower()
-    if any(k in txt for k in ("agent", "mcp", "claw", "workflow", "browser", "computer", "crew", "auto")):
+    if any(_kw_match(txt, k) for k in ("agent", "mcp", "claw", "workflow", "browser", "computer", "crew", "auto")):
         return "Agentic AI"
-    if any(k in txt for k in ("inference", "vllm", "gguf", "mlx", "tensor", "cuda", "kernel", "quant", "serve")):
+    if any(_kw_match(txt, k) for k in ("inference", "vllm", "gguf", "mlx", "tensor", "cuda", "kernel", "quant", "serve")):
         return "Inference & Runtime"
-    if any(k in txt for k in ("code", "coder", "cli", "ide", "dev", "swe", "copilot")):
+    if any(_kw_match(txt, k) for k in ("code", "coder", "cli", "ide", "dev", "swe", "copilot")):
         return "AI Coding"
-    if any(k in txt for k in ("voice", "video", "image", "audio", "speech", "diffusion", "multimodal", "vision")):
+    if any(_kw_match(txt, k) for k in ("voice", "video", "image", "audio", "speech", "diffusion", "multimodal", "vision")):
         return "Multimodal"
-    if any(k in txt for k in ("robot", "embodied", "ros", "drone")):
+    if any(_kw_match(txt, k) for k in ("robot", "embodied", "ros", "drone")):
         return "Robotics"
     return "LLM & AI Stack"
 
@@ -946,7 +977,7 @@ def fetch_news_radar() -> dict[str, Any]:
         for h in hn_data.get("hits", []):
             title = clean_html_text(str(h.get("title") or ""))
             url = str(h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID', '')}")
-            if not title or not any(k in title.lower() for k in AI_RELEVANCE_KEYWORDS):
+            if not title or not any(_kw_match(title.lower(), k) for k in AI_RELEVANCE_KEYWORDS):
                 continue
             dt = _parse_rss_date(str(h.get("created_at") or ""))
             pts = int(h.get("points") or 0)
@@ -1014,12 +1045,32 @@ def fetch_research_oss_news(cache_dir: Path, skip_fetch: bool) -> dict[str, Any]
         "github": fetch_github_ai_intelligence,
         "news": fetch_news_radar,
     }
+    def _is_nonempty_intel(src_name: str, payload: dict[str, Any]) -> bool:
+        if not payload:
+            return False
+        if src_name == "arxiv":
+            return int(payload.get("arxiv_30d_papers") or 0) > 0 or bool(payload.get("arxiv_papers"))
+        if src_name == "hf":
+            return bool(payload.get("hf_models"))
+        if src_name == "github":
+            return int(payload.get("gh_active_30d_total") or 0) > 0 or bool(payload.get("gh_repos"))
+        if src_name == "news":
+            return int(payload.get("total_items") or 0) > 0 or bool(payload.get("items"))
+        return True
+
     with ThreadPoolExecutor(max_workers=4) as ex:
         futs = {ex.submit(fn): name for name, fn in tasks.items()}
         for fut in as_completed(futs):
             name = futs[fut]
             try:
-                out[name] = fut.result()
+                res = fut.result()
+                if _is_nonempty_intel(name, res):
+                    out[name] = res
+                elif cached.get(name):
+                    print(f"  [warn] {name} returned empty payload; preserving cached snapshot.", flush=True)
+                    out[name] = cached[name]
+                else:
+                    out[name] = res
             except Exception as exc:
                 print(f"  [warn] {name} live fetch failed ({exc}); using cached fallback if available.", flush=True)
                 out[name] = cached.get(name, {})
@@ -1083,9 +1134,12 @@ def _build_chain_linked_index(prices: pd.DataFrame, cols: list[str], base_date: 
 
 def _rebase_series(s: pd.Series, base_date: str = CHATGPT_LAUNCH_DATE) -> pd.Series:
     s_clean = s.ffill(limit=5)
+    valid = s_clean.dropna()
+    if valid.empty:
+        return pd.Series(np.nan, index=s.index, dtype=float)
     anchor_ts = pd.Timestamp(base_date)
-    after = s_clean.dropna().index[s_clean.dropna().index >= anchor_ts]
-    base_val = float(s_clean.loc[after[0]]) if len(after) > 0 else float(s_clean.dropna().iloc[0])
+    after = valid.index[valid.index >= anchor_ts]
+    base_val = float(valid.loc[after[0]]) if len(after) > 0 else float(valid.iloc[0])
     if not math.isfinite(base_val) or base_val <= 0:
         base_val = 1.0
     return (s_clean / base_val) * 100.0
@@ -1098,6 +1152,8 @@ def compute_full_ai_analytics(
     agent2_macro: dict[str, Any],
     intel: dict[str, Any],
 ) -> dict[str, Any]:
+    if prices.empty:
+        raise RuntimeError("Agent 9 cannot compute analytics: market prices DataFrame is empty.")
     latest_dt = prices.index[-1]
     sp500 = prices["^GSPC"].dropna() if "^GSPC" in prices.columns else pd.Series(dtype=float)
     sp500_1m = _trailing_return(sp500, 21) or 0.0
@@ -1212,11 +1268,12 @@ def compute_full_ai_analytics(
     ai_comp_rets = ai_comp_df.pct_change(fill_method=None).mean(axis=1).fillna(0.0)
     ai_comp_raw = (1.0 + ai_comp_rets).cumprod()
     ai_composite = _rebase_series(ai_comp_raw)
-    sp500_idx = _rebase_series(prices["^GSPC"])
-    rsp_idx = _rebase_series(prices["RSP"])
+    sp500_idx = _rebase_series(prices["^GSPC"]) if "^GSPC" in prices.columns else pd.Series(np.nan, index=prices.index)
+    rsp_idx = _rebase_series(prices["RSP"]) if "RSP" in prices.columns else sp500_idx.copy()
 
-    # Structural Cross-Layer Ratios (rebased = 100 at ChatGPT launch)
-    us_ai_core = _rebase_series(0.5 * (layer_daily["compute"] + layer_daily["hyperscalers"]))
+    # Structural Cross-Layer Ratios (rebased = 100 at ChatGPT launch; equal-weight daily return basket for US AI Core)
+    us_core_rets = pd.DataFrame({"compute": layer_daily["compute"], "hyperscalers": layer_daily["hyperscalers"]}).pct_change(fill_method=None).mean(axis=1).fillna(0.0)
+    us_ai_core = _rebase_series((1.0 + us_core_rets).cumprod())
     ratios_daily = {
         "compute_vs_software": _rebase_series(layer_daily["compute"] / layer_daily["software"].replace(0, np.nan)),
         "power_vs_sp500": _rebase_series(layer_daily["power_grid"] / sp500_idx.replace(0, np.nan)),
@@ -1246,7 +1303,10 @@ def compute_full_ai_analytics(
     ai_3m = _trailing_return(ai_composite, 63) or 0.0
     ai_1y = _trailing_return(ai_composite, 252) or 0.0
     ai_ytd = _ytd_return(ai_composite) or 0.0
-    ai_vol63 = float(np.log(ai_composite / ai_composite.shift(1)).tail(63).std() * math.sqrt(252.0) * 100.0)
+    ai_vol_raw = np.log(ai_composite / ai_composite.shift(1)).dropna().tail(63)
+    ai_vol63 = float(ai_vol_raw.std() * math.sqrt(252.0) * 100.0) if len(ai_vol_raw) >= 2 else 0.0
+    if not math.isfinite(ai_vol63):
+        ai_vol63 = 0.0
 
     b50_all = (sum(1 for t in ticker_rows if t["above_50d"]) / max(1, len(ticker_rows))) * 100.0
     b200_all = (sum(1 for t in ticker_rows if t["above_200d"]) / max(1, len(ticker_rows))) * 100.0
@@ -1269,7 +1329,7 @@ def compute_full_ai_analytics(
     cn_1y = lmap["china_ai"]["ret_1y"] or 0.0
     comp_vs_soft_spread = comp_1y - soft_1y
 
-    layers_by_3m = sorted(layer_summaries, key=lambda x: x["ret_3m"] or -999.0, reverse=True)
+    layers_by_3m = sorted(layer_summaries, key=lambda x: -999.0 if x["ret_3m"] is None else x["ret_3m"], reverse=True)
     leading_layer = layers_by_3m[0]["short_label"]
     lagging_layer = layers_by_3m[-1]["short_label"]
 
@@ -1286,13 +1346,13 @@ def compute_full_ai_analytics(
         if k in agent2_macro:
             item = dict(agent2_macro[k])
             if k == "us_tips_10y":
-                v = item["value"] or 2.0
+                v = 2.0 if item["value"] is None else item["value"]
                 item["signal"] = "Easing Tailwind" if v < 1.5 else ("Neutral Rates" if v < 2.2 else "Tight Discount Rate")
             elif k == "us_capex_pct_gdp":
-                y = item["yoy_pct"] or 0.0
+                y = 0.0 if item["yoy_pct"] is None else item["yoy_pct"]
                 item["signal"] = "CapEx Expanding" if y > 0.1 else ("CapEx Stable" if y > -0.15 else "CapEx Cooling")
             else:
-                y = item["yoy_pct"] or 0.0
+                y = 0.0 if item["yoy_pct"] is None else item["yoy_pct"]
                 item["signal"] = "Expanding" if y > 2.0 else ("Moderate" if y > 0 else "Contracting")
             macro_list.append(item)
 
@@ -1336,16 +1396,16 @@ def compute_full_ai_analytics(
     )
     # Pillar 2: CapEx & Infrastructure Thrust (20%)
     infra_1y = 0.5 * comp_1y + 0.5 * pow_1y
-    hyp_rg = lmap["hyperscalers"].get("median_rev_growth_pct") or med_rg
+    hyp_rg = med_rg if lmap["hyperscalers"].get("median_rev_growth_pct") is None else lmap["hyperscalers"]["median_rev_growth_pct"]
     s_capex = clamp(
         0.40 * clamp(50.0 + (infra_1y - sp500_1y) * 1.2)
         + 0.30 * clamp(30.0 + hyp_rg * 2.2)
         + 0.30 * clamp(55.0 + capex_gdp_yoy * 35.0)
     )
     # Pillar 3: Enterprise Monetization & Broadening (20%)
-    soft_rg = lmap["software"].get("median_rev_growth_pct") or med_rg
-    soft_b200 = lmap["software"].get("breadth_200d_pct") or 50.0
-    rob_3m = lmap["robotics"].get("ret_3m") or 0.0
+    soft_rg = med_rg if lmap["software"].get("median_rev_growth_pct") is None else lmap["software"]["median_rev_growth_pct"]
+    soft_b200 = 50.0 if lmap["software"].get("breadth_200d_pct") is None else lmap["software"]["breadth_200d_pct"]
+    rob_3m = 0.0 if lmap["robotics"].get("ret_3m") is None else lmap["robotics"]["ret_3m"]
     s_monet = clamp(
         0.35 * clamp(50.0 + soft_1y * 1.2)
         + 0.25 * soft_b200
@@ -1567,7 +1627,7 @@ def compute_full_ai_analytics(
             "label": "US–China & Sovereign AI Race",
             "score": bn_geo,
             "status": _bn_status(bn_geo),
-            "driver_metric": f"HF Share: US {us_oss_share:.0f}% vs China {cn_oss_share:.0f}% | Equity Spread {us_cn_1y:+.1f}%",
+            "driver_metric": f"HF Share: US {us_oss_share:.0f}% vs China {cn_oss_share:.0f}% | US/China Rel. Ratio 1Y {us_cn_1y:+.1f}%",
             "diagnosis": "Bifurcated frontier race: US leads hyperscale compute capital while China labs surge in open-weight efficiency.",
         },
         {
@@ -1721,7 +1781,7 @@ def build_executive_summary_tab(payload: dict[str, Any], dest_id: str) -> list[l
         ["Generated UTC", payload["generated_at"], "Daily Automated Pipeline", "Zero API keys, 100% public feeds", "Agent 9"],
         ["Market As-Of Date", payload["latest_date"], f"{payload['model_info']['n_tickers']} AI Tickers / 6 Layers", "Chain-linked equal-weight layer indices (Base=100 @ 2022-11-30)", "Yahoo Finance"],
         ["World AI Cycle Score (0-100)", cyc["composite_score"], cyc["regime_label"], cyc["regime_description"], "5-Pillar Engine"],
-        ["AI Bubble & CapEx Risk (0-100)", cyc["bubble_risk_score"], cyc["bubble_risk_label"], f"Median Fwd P/E {mkt['median_fwd_pe']}x | Infra-Software Spread {mkt['compute_vs_software_1y_spread']:+.1f}%", "Risk Thermometer"],
+        ["AI Bubble & CapEx Risk (0-100)", cyc["bubble_risk_score"], cyc["bubble_risk_label"], f"Median Fwd P/E {mkt['median_fwd_pe']}x | Compute-Software 1Y Spread {mkt['compute_vs_software_1y_spread']:+.1f}%", "Risk Thermometer"],
         ["AI Composite 3M / 1Y Return (%)", f"{mkt['ai_composite_3m']:+.1f}% / {mkt['ai_composite_1y']:+.1f}%", f"Alpha vs S&P 1Y: {mkt['alpha_vs_sp500_1y']:+.1f}%", f"Breadth: {mkt['breadth_50d_pct']:.0f}% > 50d SMA | {mkt['breadth_200d_pct']:.0f}% > 200d SMA", "AI Composite"],
         ["Leading / Lagging Layer (3M)", f"{mkt['leading_layer']} / {mkt['lagging_layer']}", mkt["rotation_signal"], f"Total Tracked AI Equity Cap: ${mkt['total_ai_mcap_t_usd']:.2f}T", "Value Chain"],
         ["Research & Open-Weight Pulse", f"arXiv 30d: {ro.get('arxiv_30d_papers', 0):,}", f"7d/30d Accel: {ro.get('arxiv_velocity_ratio', 1.0):.2f}x", f"HF Top-40 DL: {ro.get('hf_total_top_downloads', 0)/1e6:.1f}M | GH 30d Active: {ro.get('gh_active_30d_total', 0):,}", "arXiv / HF / GH"],

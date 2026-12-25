@@ -229,10 +229,15 @@ fun MarketsScreen(
                                 )
                             ) {
                                 Text(
-                                    text = mode.label,
+                                    text = if (state.assetClass == AssetClass.INTEREST_RATES && mode == PriceMode.STANDARDIZED) {
+                                        "Change (Δ pp)"
+                                    } else {
+                                        mode.label
+                                    },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -452,9 +457,9 @@ private fun AssetToggleChip(
         PriceMode.ORIGINAL
     )
     val changeText = if (assetSeries.spec.isRate) {
-        assetSeries.periodDelta?.let { d -> String.format("%+.2fpp", d) } ?: ""
+        assetSeries.periodDelta?.let { d -> String.format(java.util.Locale.US, "%+.2fpp", d) } ?: ""
     } else {
-        assetSeries.periodChangePct?.let { pct -> String.format("%+.1f%%", pct) } ?: ""
+        assetSeries.periodChangePct?.let { pct -> String.format(java.util.Locale.US, "%+.1f%%", pct) } ?: ""
     }
     val changeColor = when {
         assetSeries.spec.isRate && (assetSeries.periodDelta ?: 0.0) >= 0 -> EmeraldUp

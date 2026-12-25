@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import com.seananalytics.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -27,7 +28,11 @@ data class ReleaseInfo(
 ) {
     fun isNewerThanInstalled(): Boolean {
         if (versionCode > BuildConfig.VERSION_CODE) return true
-        if (commit.isNotBlank() && BuildConfig.GIT_COMMIT != "local" && commit != BuildConfig.GIT_COMMIT) {
+        if (versionCode == BuildConfig.VERSION_CODE &&
+            commit.isNotBlank() &&
+            BuildConfig.GIT_COMMIT != "local" &&
+            commit != BuildConfig.GIT_COMMIT
+        ) {
             return true
         }
         return false
@@ -88,13 +93,19 @@ class AppUpdater(private val context: Context) {
                 conn.inputStream.use { input ->
                     FileOutputStream(outFile).use { output ->
                         val buffer = ByteArray(16 * 1024)
+                        var lastEmit = 0L
                         var read = input.read(buffer)
                         while (read >= 0) {
+                            coroutineContext.ensureActive()
                             output.write(buffer, 0, read)
                             downloaded += read
-                            onProgress(downloaded, totalBytes)
+                            if (downloaded - lastEmit >= 128 * 1024 || (totalBytes > 0 && downloaded >= totalBytes)) {
+                                lastEmit = downloaded
+                                onProgress(downloaded, totalBytes)
+                            }
                             read = input.read(buffer)
                         }
+                        onProgress(downloaded, totalBytes)
                         output.flush()
                     }
                 }
@@ -202,7 +213,11 @@ class AppUpdater(private val context: Context) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (loc.isNullOrBlank()) throw IllegalStateException("Redirect missing Location header")
-                currentUrl = URL(URL(currentUrl), loc).toString()
+                val nextUrl = URL(URL(currentUrl), loc)
+                if (!nextUrl.protocol.equals("https", ignoreCase = true)) {
+                    throw IllegalStateException("Refusing non-HTTPS redirect to ${nextUrl.protocol}")
+                }
+                currentUrl = nextUrl.toString()
             } else {
                 return conn
             }

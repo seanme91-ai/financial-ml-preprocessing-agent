@@ -298,8 +298,9 @@ DOSM_DEMAND_LABELS: dict[str, str] = {
     "e1": "Private Consumption",
     "e2": "Govt Consumption",
     "e3": "Fixed Investment (GFCF)",
+    "e4": "Change in Stocks",
     "e5": "Exports (G&S)",
-    "e6": "Imports (G&S)",
+    "e6": "Imports (G&S, less)",
 }
 
 DOSM_SITC_LABELS: dict[str, str] = {
@@ -510,7 +511,7 @@ def fetch_world_bank_data(cache_dir: Path, skip_fetch: bool) -> dict[str, dict[s
     print(f"  World Bank API v2: {ok_count}/{len(WB_INDICATORS)} macro indicators updated", flush=True)
     if ok_count > 0:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(out), encoding="utf-8")
+        cache_path.write_text(json.dumps({k: v for k, v in out.items() if k != "_fallback_meta"}), encoding="utf-8")
     return out
 
 
@@ -579,18 +580,22 @@ def fetch_bis_data(cache_dir: Path, skip_fetch: bool) -> dict[str, dict[str, dic
                 out[key] = res
                 ok_count += 1
 
-    # Fallback hydration from bundled Android snapshot when stats.bis.org has a temporary outage on a clean runner
-    if ok_count == 0 and not out:
+    # Fallback hydration from bundled Android snapshot for any missing BIS dataset (full or partial outage)
+    bis_fallback_keys: list[str] = []
+    if ok_count < len(endpoints):
         fb_path = BASE_DIR / "android-app" / "app" / "src" / "main" / "assets" / "global_economy_fallback.json"
         if fb_path.exists():
             try:
                 fb = json.loads(fb_path.read_text(encoding="utf-8"))
+                fb_date = str(fb.get("generated_at") or fb.get("latest_date") or "")[:10]
                 ts = fb.get("time_series") or {}
                 for ts_date_k, ts_map_k, bis_k in (
                     ("cpi_dates", "cpi_yoy", "cpi_yoy"),
                     ("policy_dates", "policy_rates", "cbpol"),
                     ("reer_dates", "reer", "reer"),
                 ):
+                    if bis_k in out:
+                        continue
                     dates = ts.get(ts_date_k) or []
                     smap = ts.get(ts_map_k) or {}
                     per_cty: dict[str, dict[str, float]] = {}
@@ -601,6 +606,7 @@ def fetch_bis_data(cache_dir: Path, skip_fetch: bool) -> dict[str, dict[str, dic
                                 per_cty.setdefault(cc, {})[str(d_str)[:7]] = fv
                     if per_cty:
                         out[bis_k] = per_cty
+                        bis_fallback_keys.append(bis_k)
                 for c_rec in fb.get("countries") or []:
                     cc = c_rec.get("code")
                     if not cc:
@@ -609,13 +615,19 @@ def fetch_bis_data(cache_dir: Path, skip_fetch: bool) -> dict[str, dict[str, dic
                         ("gov_debt_gdp", "gov_debt_gdp", "gov_debt_as_of"),
                         ("private_credit_gdp", "priv_credit_gdp", "gov_debt_as_of"),
                         ("credit_gap_pp", "credit_gap", "gov_debt_as_of"),
-                        ("property_yoy_pct", "spp_yoy", "gov_debt_as_of"),
+                        ("property_yoy_pct", "spp_yoy", None),
                     ):
+                        if bis_k in out and cc in out[bis_k]:
+                            continue
                         fv = safe_float(c_rec.get(c_field))
-                        tp = str(c_rec.get(tp_field) or "2026-Q2")
+                        tp = str(c_rec.get(tp_field) or f"snapshot:{fb_date}") if tp_field else f"snapshot:{fb_date}"
                         if fv is not None:
                             out.setdefault(bis_k, {}).setdefault(cc, {})[tp] = fv
-                print("  [fallback] Hydrated BIS macro baseline from bundled snapshot during BIS API outage.", flush=True)
+                            if bis_k not in bis_fallback_keys:
+                                bis_fallback_keys.append(bis_k)
+                if bis_fallback_keys:
+                    out["_fallback_meta"] = {"used": True, "snapshot_date": fb_date, "datasets": bis_fallback_keys}
+                    print(f"  [fallback] Hydrated missing BIS datasets {bis_fallback_keys} from snapshot ({fb_date}).", flush=True)
             except Exception as exc:
                 print(f"  [warn] Could not hydrate BIS fallback: {exc}", flush=True)
 
@@ -638,7 +650,7 @@ def fetch_bis_data(cache_dir: Path, skip_fetch: bool) -> dict[str, dict[str, dic
     print(f"  BIS SDMX API: {ok_count}/{len(endpoints)} official datasets updated", flush=True)
     if ok_count > 0:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(out), encoding="utf-8")
+        cache_path.write_text(json.dumps({k: v for k, v in out.items() if k != "_fallback_meta"}), encoding="utf-8")
     return out
 
 
@@ -750,11 +762,17 @@ def fetch_etf_valuations(cache_dir: Path, skip_fetch: bool) -> dict[str, dict[st
         try:
             info = yf.Ticker(spec.etf_ticker).info or {}
             pe = safe_float(info.get("trailingPE"))
-            dy = safe_float(info.get("yield") or info.get("dividendYield"))
+            y_frac = safe_float(info.get("yield"))
+            dy_pct = safe_float(info.get("dividendYield"))
+            if y_frac is not None:
+                dy = y_frac * 100.0 if y_frac <= 0.25 else y_frac
+            elif dy_pct is not None:
+                # yfinance ETF dividendYield is normally percentage (e.g. 2.07), rarely fraction (<0.10 without yield key)
+                dy = dy_pct
+            else:
+                dy = None
             if pe is not None and (pe <= 0 or pe > 120):
                 pe = None
-            if dy is not None and dy < 0.25:
-                dy = dy * 100.0
             if dy is not None and (dy < 0 or dy > 25):
                 dy = None
             return spec.code, {"etf_pe": r2(pe, 1), "etf_div_yield_pct": r2(dy, 2)}
@@ -830,32 +848,39 @@ def load_agent2_sovereign_context(proc_dir: Path) -> dict[str, Any]:
     return ctx
 
 
+def _kw_match(text_low: str, kw: str) -> bool:
+    kw_s = kw.strip()
+    if len(kw_s) <= 4 and kw_s.replace(".", "").isalpha():
+        return bool(re.search(rf"\b{re.escape(kw_s)}\b", text_low))
+    return kw in text_low
+
+
 def _classify_news_region(text_low: str, default_focus: str) -> str:
-    if any(k in text_low for k in ("malaysia", "ringgit", "myr", "bnm", "bank negara", "bursa", "klci", "putrajaya", "anwar", "dosm", "opr", "petronas", "palm oil", "sarawak", "johor", "penang")):
+    if any(_kw_match(text_low, k) for k in ("malaysia", "ringgit", "myr", "bnm", "bank negara", "bursa", "klci", "putrajaya", "anwar", "dosm", "opr", "petronas", "palm oil", "sarawak", "johor", "penang")):
         return "Malaysia"
-    if any(k in text_low for k in ("federal reserve", "fomc", "ecb", "bank of japan", "boj", "pboc", "bank of england", "rba", "rbi", "central bank", "rate cut", "rate hike")):
+    if any(_kw_match(text_low, k) for k in ("federal reserve", "fomc", "ecb", "bank of japan", "boj", "pboc", "bank of england", "rba", "rbi", "central bank", "rate cut", "rate hike")):
         return "Central Banks"
-    if any(k in text_low for k in ("china", "beijing", "pboc", "yuan", "renminbi", "shanghai", "csi 300", "hong kong")):
+    if any(_kw_match(text_low, k) for k in ("china", "beijing", "pboc", "yuan", "renminbi", "shanghai", "csi 300", "hong kong")):
         return "China"
-    if any(k in text_low for k in ("singapore", "asean", "indonesia", "jakarta", "rupiah", "thailand", "vietnam", "india", "japan", "yen", "korea", "won", "australia")):
+    if any(_kw_match(text_low, k) for k in ("singapore", "asean", "indonesia", "jakarta", "rupiah", "thailand", "vietnam", "india", "japan", "yen", "korea", "won", "australia")):
         return "Asia & ASEAN"
-    if any(k in text_low for k in ("euro", "europe", "germany", "uk ", "britain", "sterling", "pound", "ftse", "bund", "france")):
+    if any(_kw_match(text_low, k) for k in ("euro", "europe", "germany", "uk", "britain", "sterling", "pound", "ftse", "bund", "france")):
         return "Europe"
-    if any(k in text_low for k in ("u.s.", "us ", "wall street", "treasury", "dollar", "payroll", "white house", "tariff")):
+    if any(_kw_match(text_low, k) for k in ("u.s.", "us", "wall street", "treasury", "dollar", "payroll", "white house", "tariff")):
         return "US"
     return default_focus
 
 
 def _classify_news_theme(text_low: str) -> str:
-    if any(k in text_low for k in ("central bank", "fed", "ecb", "boj", "bnm", "opr", "interest rate", "rate cut", "rate hike", "monetary", "fomc", "pboc", "rbi")):
+    if any(_kw_match(text_low, k) for k in ("central bank", "fed", "ecb", "boj", "bnm", "opr", "interest rate", "rate cut", "rate hike", "monetary", "fomc", "pboc", "rbi")):
         return "Central Banks"
-    if any(k in text_low for k in ("inflation", "cpi", "ppi", "price", "deflation", "cost of living", "subsidy")):
+    if any(_kw_match(text_low, k) for k in ("inflation", "cpi", "ppi", "price", "deflation", "cost of living", "subsidy")):
         return "Inflation & Prices"
-    if any(k in text_low for k in ("gdp", "growth", "recession", "economy", "economic", "pmi", "manufacturing", "jobs", "unemployment", "payroll")):
+    if any(_kw_match(text_low, k) for k in ("gdp", "growth", "recession", "economy", "economic", "pmi", "manufacturing", "jobs", "unemployment", "payroll")):
         return "Growth & Activity"
-    if any(k in text_low for k in ("tariff", "trade", "export", "import", "ringgit", "dollar", "yen", "yuan", "currency", "fx", "forex", "exchange rate")):
+    if any(_kw_match(text_low, k) for k in ("tariff", "trade", "export", "import", "ringgit", "dollar", "yen", "yuan", "currency", "fx", "forex", "exchange rate")):
         return "Trade & FX"
-    if any(k in text_low for k in ("oil", "brent", "palm oil", "copper", "gold", "semiconductor", "energy", "commodity", "opec")):
+    if any(_kw_match(text_low, k) for k in ("oil", "brent", "palm oil", "copper", "gold", "semiconductor", "energy", "commodity", "opec")):
         return "Commodities & Trade"
     return "Markets & Fiscal"
 
@@ -871,8 +896,9 @@ def _classify_news_sentiment(text_low: str) -> str:
 
 
 def _parse_pub_date(raw: str) -> str:
+    fallback_dt = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
     if not raw:
-        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return fallback_dt
     try:
         dt = email.utils.parsedate_to_datetime(raw)
         if dt:
@@ -880,7 +906,7 @@ def _parse_pub_date(raw: str) -> str:
     except Exception:
         pass
     m = re.search(r"(\d{4}-\d{2}-\d{2})", raw)
-    return m.group(1) if m else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return m.group(1) if m else fallback_dt
 
 
 def fetch_macro_news(cache_dir: Path, skip_fetch: bool) -> dict[str, Any]:
@@ -1105,13 +1131,16 @@ def parse_malaysia_spotlight(
         if not d:
             continue
         share = (d["abs"] / dem_total * 100.0) if "abs" in d and dem_total > 0 else None
+        # Imports subtract from GDP in expenditure identity (C + G + I + dS + X - M = GDP)
+        if code == "e6" and share is not None:
+            share = -share
         demand_components.append({
             "code": code,
             "label": label,
             "yoy_pct": r2(d.get("growth_yoy"), 1),
             "qoq_pct": r2(d.get("growth_qoq"), 1),
             "share_pct": r2(share, 1),
-            "abs_rm_b": r2(d["abs"] / 1000.0, 1) if "abs" in d else None,
+            "abs_rm_b": r2((-d["abs"] if code == "e6" else d["abs"]) / 1000.0, 1) if "abs" in d else None,
         })
 
     # 6. DOSM Monthly Headline & Core CPI YoY (Computed causally from official index)
@@ -1171,9 +1200,13 @@ def parse_malaysia_spotlight(
         key=lambda x: str(x.get("date") or ""),
     )
     latest_ipi_yoy = ipi_yoy_rows[-1] if ipi_yoy_rows else {}
-    latest_ipi_mom = ipi_mom_rows[-1] if ipi_mom_rows else {}
+    ipi_yoy_dt = str(latest_ipi_yoy.get("date") or "")[:10]
+    latest_ipi_mom = next(
+        (r for r in reversed(ipi_mom_rows) if str(r.get("date") or "")[:10] == ipi_yoy_dt),
+        {},
+    )
     ipi = {
-        "date": str(latest_ipi_yoy.get("date") or "")[:7],
+        "date": ipi_yoy_dt[:7],
         "yoy_pct": r2(safe_float(latest_ipi_yoy.get("index")), 1),
         "mom_pct": r2(safe_float(latest_ipi_mom.get("index")), 1),
     }
@@ -1299,6 +1332,18 @@ def _prev_kv(d: dict[str, float] | None, steps_back: int = 1) -> float | None:
     return safe_float(d[keys[-1 - steps_back]])
 
 
+def _lookup_prev_year_month(d: dict[str, float] | None, ref_ym: str) -> float | None:
+    """Calendar-accurate 12-month-prior lookup (YYYY-MM -> (YYYY-1)-MM) without positional gap drift."""
+    if not d or len(ref_ym) < 7 or ref_ym[4] != "-":
+        return None
+    try:
+        yr, mo = int(ref_ym[:4]), ref_ym[5:7]
+    except ValueError:
+        return None
+    target = f"{yr - 1:04d}-{mo}"
+    return safe_float(d.get(target))
+
+
 # =============================================================================
 # 5. CORE MACRO ANALYTICS & SCORING ENGINE (ALL 12 ECONOMIES)
 # =============================================================================
@@ -1353,8 +1398,10 @@ def _compute_price_stats(series: pd.Series, invert_for_fx: bool = False) -> dict
 
 
 def _classify_business_cycle(gdp_yoy: float | None, cpi_yoy: float | None, group: str) -> tuple[str, str]:
-    g = gdp_yoy if gdp_yoy is not None else 2.0
-    p = cpi_yoy if cpi_yoy is not None else 2.5
+    if gdp_yoy is None or cpi_yoy is None:
+        return "Data_Missing", "Data Missing"
+    g = gdp_yoy
+    p = cpi_yoy
     # Structural growth hurdle: EM economies grow faster structurally than DM
     g_mid = 3.5 if group == "EM" else 1.8
     p_mid = 3.0
@@ -1446,10 +1493,16 @@ def _build_country_narrative(
         elif ca <= -2.0:
             risks.append(f"Current account deficit ({ca:+.1f}% of GDP) increases reliance on foreign capital inflows.")
     if fx1y is not None:
-        if fx1y >= 3.0:
-            strengths.append(f"{spec.currency} appreciated {fx1y:+.1f}% vs USD over 1Y, easing imported inflation pressure.")
-        elif fx1y <= -5.0:
-            risks.append(f"{spec.currency} weakened {fx1y:+.1f}% vs USD over 1Y, raising external funding & import costs.")
+        if spec.code == "US":
+            if fx1y >= 3.0:
+                strengths.append(f"DXY Index strengthened {fx1y:+.1f}% YoY (broad USD basket), easing imported inflation pressure.")
+            elif fx1y <= -5.0:
+                risks.append(f"DXY Index weakened {fx1y:+.1f}% YoY (broad USD basket), adding import-price pressure.")
+        else:
+            if fx1y >= 3.0:
+                strengths.append(f"{spec.currency} appreciated {fx1y:+.1f}% vs USD over 1Y, easing imported inflation pressure.")
+            elif fx1y <= -5.0:
+                risks.append(f"{spec.currency} weakened {fx1y:+.1f}% vs USD over 1Y, raising external funding & import costs.")
 
     # Debt, Property & Credit
     if debt is not None and debt >= 100.0:
@@ -1483,20 +1536,30 @@ def _build_country_narrative(
         stance = rec["policy_stance"]
         chg12 = rec["policy_rate_12m_chg"]
         chg_str = f" ({chg12:+.2f}pp YoY)" if chg12 is not None else ""
+        cb_lbl = spec.central_bank
+        rate_lbl = spec.policy_rate_name
+        # Avoid stuttering e.g. "ECB ECB Deposit" or "Bank of Japan (BOJ) BOJ Rate"
+        if rate_lbl.lower().startswith(cb_lbl.lower().split()[0]):
+            full_rate_lbl = f"{cb_lbl} {rate_lbl.split(' ', 1)[1]}" if " " in rate_lbl else rate_lbl
+        elif "(BOJ)" in cb_lbl and rate_lbl.startswith("BOJ "):
+            full_rate_lbl = f"{cb_lbl} {rate_lbl[4:]}"
+        else:
+            full_rate_lbl = f"{cb_lbl} {rate_lbl}"
+        stance_clean = stance.lower().replace(" (", ", ").rstrip(")")
         if real_r >= 1.5:
             outlook = (
-                f"{spec.central_bank} holds {spec.policy_rate_name} at {pol:.2f}%{chg_str} — "
-                f"{stance.lower()} with +{real_r:.2f}% real rate, giving ample buffer to stay patient or ease if growth cools."
+                f"{full_rate_lbl} at {pol:.2f}%{chg_str} — "
+                f"{stance_clean} with +{real_r:.2f}% real rate, giving ample buffer to stay patient or ease if growth cools."
             )
         elif real_r <= 0.0:
             outlook = (
-                f"{spec.central_bank} {spec.policy_rate_name} at {pol:.2f}%{chg_str} sits below inflation "
-                f"({real_r:+.2f}% real rate), keeping monetary stance {stance.lower()} to support activity while monitoring CPI/FX."
+                f"{full_rate_lbl} at {pol:.2f}%{chg_str} sits below inflation "
+                f"({real_r:+.2f}% real rate), keeping monetary stance {stance_clean} to support activity while monitoring CPI/FX."
             )
         else:
             outlook = (
-                f"{spec.central_bank} {spec.policy_rate_name} at {pol:.2f}%{chg_str} yields a balanced "
-                f"{real_r:+.2f}% real rate ({stance.lower()}), aligned with macro stability and FX defense."
+                f"{full_rate_lbl} at {pol:.2f}%{chg_str} yields a balanced "
+                f"{real_r:+.2f}% real rate ({stance_clean}), aligned with macro stability and FX defense."
             )
     else:
         outlook = f"{spec.central_bank} maintains data-dependent policy balancing growth momentum, CPI, and FX stability."
@@ -1534,22 +1597,28 @@ def compute_global_economy_analytics(
         if code == "MY" and my_spot.get("latest_gdp_yoy") is not None:
             gdp_yoy = my_spot["latest_gdp_yoy"]
             gdp_as_of = my_spot["latest_gdp_quarter"] or wb_gdp_yr
+            q_ser = my_spot.get("gdp_quarterly") or []
+            if len(q_ser) >= 5 and q_ser[-5].get("yoy_pct") is not None:
+                wb_gdp_prev = q_ser[-5]["yoy_pct"]
 
         gdp_nom, _ = _latest_kv(wb.get("gdp_nominal_usd", {}).get(code))
         gdp_pcap, _ = _latest_kv(wb.get("gdp_per_capita", {}).get(code))
 
-        # CPI YoY: prefer DOSM for MY, BIS monthly for all, WB fallback
+        # CPI YoY: prefer DOSM for MY, BIS monthly for all, WB fallback (calendar-exact 12M delta)
         bis_cpi_dict = bis.get("cpi_yoy", {}).get(code, {})
         bis_cpi, bis_cpi_m = _latest_kv(bis_cpi_dict)
-        bis_cpi_prev12 = _prev_kv(bis_cpi_dict, 12)
         wb_cpi, wb_cpi_yr = _latest_kv(wb.get("cpi_yoy", {}).get(code))
 
         cpi_yoy = bis_cpi if bis_cpi is not None else wb_cpi
         cpi_as_of = bis_cpi_m if bis_cpi is not None else wb_cpi_yr
+        cpi_prev12 = _lookup_prev_year_month(bis_cpi_dict, bis_cpi_m) if bis_cpi is not None else None
         if code == "MY" and my_spot.get("latest_headline_cpi_yoy") is not None:
+            my_m_map = {x["month"]: x["headline_yoy"] for x in (my_spot.get("cpi_monthly") or []) if x.get("headline_yoy") is not None}
             cpi_yoy = my_spot["latest_headline_cpi_yoy"]
             cpi_as_of = my_spot["latest_cpi_month"] or cpi_as_of
-        cpi_12m_chg = (cpi_yoy - bis_cpi_prev12) if (cpi_yoy is not None and bis_cpi_prev12 is not None) else None
+            my_prev = _lookup_prev_year_month(my_m_map, cpi_as_of)
+            cpi_prev12 = my_prev if my_prev is not None else _lookup_prev_year_month(bis_cpi_dict, cpi_as_of)
+        cpi_12m_chg = (cpi_yoy - cpi_prev12) if (cpi_yoy is not None and cpi_prev12 is not None) else None
 
         # Unemployment
         unemp, unemp_as_of = _latest_kv(wb.get("unemployment", {}).get(code))
@@ -1563,7 +1632,6 @@ def compute_global_economy_analytics(
         # Policy Rate
         bis_pol_dict = bis.get("cbpol", {}).get(code, {})
         pol_rate, pol_as_of = _latest_kv(bis_pol_dict)
-        pol_prev12 = _prev_kv(bis_pol_dict, 12)
         if code == "MY" and my_spot.get("opr_rate") is not None:
             pol_rate = my_spot["opr_rate"]
             pol_as_of = my_spot["opr_date"][:7] if my_spot.get("opr_date") else pol_as_of
@@ -1572,6 +1640,7 @@ def compute_global_economy_analytics(
             if pol_rate is None or code == "SG":
                 pol_rate = a2p["value"]
                 pol_as_of = (a2p.get("as_of") or "")[:7]
+        pol_prev12 = _lookup_prev_year_month(bis_pol_dict, pol_as_of)
         pol_12m_chg = (pol_rate - pol_prev12) if (pol_rate is not None and pol_prev12 is not None) else None
         real_pol_rate = (pol_rate - cpi_yoy) if (pol_rate is not None and cpi_yoy is not None) else None
         pol_stance = _classify_policy_stance(real_pol_rate, pol_12m_chg)
@@ -1586,7 +1655,7 @@ def compute_global_economy_analytics(
         # BIS Balance-Sheet / External / Housing
         reer_dict = bis.get("reer", {}).get(code, {})
         reer_val, reer_as_of = _latest_kv(reer_dict)
-        reer_prev12 = _prev_kv(reer_dict, 12)
+        reer_prev12 = _lookup_prev_year_month(reer_dict, reer_as_of)
         reer_12m_pct = (((reer_val / reer_prev12) - 1.0) * 100.0) if (reer_val and reer_prev12 and reer_prev12 > 0) else None
         prop_yoy, prop_as_of = _latest_kv(bis.get("spp_yoy", {}).get(code))
         cgap, cgap_as_of = _latest_kv(bis.get("credit_gap", {}).get(code))
@@ -1620,7 +1689,7 @@ def compute_global_economy_analytics(
         g_lo, g_hi = (0.0, 7.5) if spec.group == "EM" else (-0.5, 4.0)
         s_gdp = linear_score(gdp_yoy, g_lo, g_hi, 50.0)
         s_gfcf = linear_score(gfcf_gdp, 14.0, 36.0, 50.0)
-        s_unemp = linear_score(-(unemp if unemp is not None else 4.5), -9.0, -2.0, 55.0)
+        s_unemp = linear_score(-unemp if unemp is not None else None, -9.0, -2.0, 55.0)
         p_growth = 0.55 * s_gdp + 0.25 * s_unemp + 0.20 * s_gfcf
         if code == "MY" and (my_spot.get("ipi") or {}).get("yoy_pct") is not None:
             p_growth = 0.80 * p_growth + 0.20 * linear_score(my_spot["ipi"]["yoy_pct"], -4.0, 10.0, 55.0)
@@ -1653,7 +1722,7 @@ def compute_global_economy_analytics(
         # Pillar 5: Markets & Fiscal Cushion (15%)
         s_eq1y = linear_score(eq_stats.get("ret_1y"), -15.0, 35.0, 52.0)
         s_eq_tr = 75.0 if eq_stats.get("above_200d") else 30.0
-        s_debt = linear_score(-(gov_debt if gov_debt is not None else 75.0), -180.0, -35.0, 55.0)
+        s_debt = linear_score(-gov_debt if gov_debt is not None else None, -180.0, -35.0, 55.0)
         s_fisc = linear_score(fiscal_gdp, -7.5, 1.5, 52.0)
         p_fiscal_mkt = 0.35 * s_eq1y + 0.15 * s_eq_tr + 0.30 * s_debt + 0.20 * s_fisc
 
@@ -1774,9 +1843,9 @@ def compute_global_economy_analytics(
     real_vals = [r["real_policy_rate_pct"] for r in non_dup if r["real_policy_rate_pct"] is not None]
     global_median_cpi = float(np.median(cpi_vals)) if cpi_vals else 2.5
     global_avg_real_rate = float(np.mean(real_vals)) if real_vals else 1.0
-    easing_n = sum(1 for r in non_dup if (r["policy_rate_12m_chg"] or 0.0) <= -0.20)
-    tightening_n = sum(1 for r in non_dup if (r["policy_rate_12m_chg"] or 0.0) >= 0.20)
-    hold_n = len(non_dup) - easing_n - tightening_n
+    easing_n = sum(1 for r in non_dup if r["policy_rate_12m_chg"] is not None and r["policy_rate_12m_chg"] <= -0.20)
+    tightening_n = sum(1 for r in non_dup if r["policy_rate_12m_chg"] is not None and r["policy_rate_12m_chg"] >= 0.20)
+    hold_n = sum(1 for r in non_dup if r["policy_rate_12m_chg"] is not None and -0.20 < r["policy_rate_12m_chg"] < 0.20)
 
     cycle_counts = Counter(r["cycle_key"] for r in country_records)
     if global_health >= 65.0 and global_median_cpi < 3.0:
@@ -1793,8 +1862,11 @@ def compute_global_economy_analytics(
         ("ASEAN", "ASEAN (MY • SG • ID)", ["MY", "SG", "ID"]),
         ("Asia-Pacific", "Asia-Pacific (CN • JP • IN • KR • AU)", ["CN", "JP", "IN", "KR", "AU"]),
         ("Americas", "United States", ["US"]),
-        ("Europe", "Europe (EU • GB • DE)", ["EU", "GB", "DE"]),
+        ("Europe", "Europe (EU • GB, excl. DE dup)", ["EU", "GB"]),
     ]
+    def _safe_mean(vals: list[float | None]) -> float | None:
+        clean = [v for v in vals if v is not None]
+        return float(np.mean(clean)) if clean else None
     regions_out: list[dict[str, Any]] = []
     rec_by_code = {r["code"]: r for r in country_records}
     for rkey, rlabel, members in region_specs:
@@ -1805,10 +1877,10 @@ def compute_global_economy_analytics(
             "key": rkey,
             "label": rlabel,
             "n_countries": len(m_recs),
-            "avg_health": r2(float(np.mean([x["health_score"] for x in m_recs if x["health_score"] is not None])), 1),
-            "avg_gdp_yoy": r2(float(np.mean([x["gdp_growth_yoy"] for x in m_recs if x["gdp_growth_yoy"] is not None])), 2),
-            "avg_cpi_yoy": r2(float(np.mean([x["cpi_yoy"] for x in m_recs if x["cpi_yoy"] is not None])), 2),
-            "avg_eq_1y": r2(float(np.mean([x["equity_ret_1y"] for x in m_recs if x["equity_ret_1y"] is not None])), 1),
+            "avg_health": r2(_safe_mean([x["health_score"] for x in m_recs]), 1),
+            "avg_gdp_yoy": r2(_safe_mean([x["gdp_growth_yoy"] for x in m_recs]), 2),
+            "avg_cpi_yoy": r2(_safe_mean([x["cpi_yoy"] for x in m_recs]), 2),
+            "avg_eq_1y": r2(_safe_mean([x["equity_ret_1y"] for x in m_recs]), 1),
         })
 
     # Executive Takeaways (Strictly data-driven from live numbers; None-safe)
@@ -1857,9 +1929,11 @@ def compute_global_economy_analytics(
     ]
 
     # --- COMPARATIVE MULTI-COUNTRY TIME SERIES ---
-    # A) Weekly 5Y Equity Indices & FX Strength vs USD (rebased/clean weekly)
+    # A) Weekly 5Y Equity Indices & FX Strength vs USD (cap trailing W-FRI label to latest market date)
     weekly = prices.resample("W-FRI").last().ffill(limit=2).tail(262)
     wk_dates = [str(d.date()) for d in weekly.index]
+    if wk_dates and wk_dates[-1] > latest_mkt_date:
+        wk_dates[-1] = latest_mkt_date
     eq_series: dict[str, list[float | None]] = {}
     fx_series: dict[str, list[float | None]] = {}
     for spec in COUNTRIES:
@@ -1882,7 +1956,12 @@ def compute_global_economy_analytics(
     # B) Monthly 5Y BIS CPI YoY, Policy Rate, and REER
     def _build_monthly_panel(bis_key: str) -> tuple[list[str], dict[str, list[float | None]]]:
         src = bis.get(bis_key, {})
-        all_m = sorted({m for c_dict in src.values() for m in c_dict.keys()})[-60:]
+        all_m_set = {m for c_dict in src.values() for m in c_dict.keys() if len(m) == 7 and m[4] == "-"}
+        my_m_map: dict[str, float] = {}
+        if bis_key == "cpi_yoy" and my_spot.get("cpi_monthly"):
+            my_m_map = {x["month"]: x["headline_yoy"] for x in my_spot["cpi_monthly"] if x.get("headline_yoy") is not None}
+            all_m_set |= set(my_m_map.keys())
+        all_m = sorted(all_m_set)[-60:]
         panel: dict[str, list[float | None]] = {}
         for spec in COUNTRIES:
             cd = src.get(spec.code, {})
@@ -1902,8 +1981,7 @@ def compute_global_economy_analytics(
                     row.append(None)
             panel[spec.code] = row
         # Overlay DOSM latest monthly CPI for Malaysia if fresher
-        if bis_key == "cpi_yoy" and my_spot.get("cpi_monthly"):
-            my_m_map = {x["month"]: x["headline_yoy"] for x in my_spot["cpi_monthly"] if x.get("headline_yoy") is not None}
+        if bis_key == "cpi_yoy" and my_m_map:
             for idx, m in enumerate(all_m):
                 if m in my_m_map:
                     panel["MY"][idx] = r2(my_m_map[m], 2)
@@ -1913,7 +1991,7 @@ def compute_global_economy_analytics(
     pol_dates, pol_panel = _build_monthly_panel("cbpol")
     reer_dates, reer_panel = _build_monthly_panel("reer")
 
-    # C) Annual 10Y Real GDP Growth % (World Bank + latest DOSM for MY)
+    # C) Annual 10Y Real GDP Growth % (World Bank annual panel)
     wb_gdp_all = wb.get("gdp_growth", {})
     all_yrs = sorted({y for cd in wb_gdp_all.values() for y in cd.keys()})[-10:]
     gdp_panel: dict[str, list[float | None]] = {}
@@ -1944,6 +2022,14 @@ def compute_global_economy_analytics(
         "executive_takeaways": takeaways,
     }
 
+    fb_meta = bis.get("_fallback_meta") or {}
+    bis_fallback_used = bool(fb_meta.get("used"))
+    data_warnings: list[str] = []
+    if bis_fallback_used:
+        data_warnings.append(
+            f"BIS SDMX outage fallback active for {fb_meta.get('datasets', [])} (snapshot {fb_meta.get('snapshot_date', 'unknown')})."
+        )
+
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "latest_date": latest_mkt_date,
@@ -1953,6 +2039,8 @@ def compute_global_economy_analytics(
             "n_countries": len(COUNTRIES),
             "data_sources": "World Bank • BIS SDMX • BNM • OpenDOSM • Yahoo Finance • Agent 2 Yields • Macro News",
             "sheet_id": DEFAULT_DEST_ID,
+            "bis_fallback_used": bis_fallback_used,
+            "data_warnings": data_warnings,
         },
         "overview": overview,
         "countries": country_records,
@@ -2058,12 +2146,20 @@ def build_malaysia_deep_dive_tab(payload: dict[str, Any]) -> list[list[Any]]:
 def build_time_series_df(payload: dict[str, Any]) -> pd.DataFrame:
     ts = payload["time_series"]
     rows = []
-    dates = ts["cpi_dates"]
-    for i, d in enumerate(dates):
-        rec: dict[str, Any] = {"Date": d}
+    cpi_dates = ts["cpi_dates"]
+    pol_dates = ts["policy_dates"]
+    all_months = sorted({d[:7] for d in cpi_dates} | {d[:7] for d in pol_dates})
+    cpi_idx = {d[:7]: i for i, d in enumerate(cpi_dates)}
+    pol_idx = {d[:7]: i for i, d in enumerate(pol_dates)}
+    for ym in all_months:
+        rec: dict[str, Any] = {"Date": f"{ym}-01"}
+        ci = cpi_idx.get(ym)
+        pi = pol_idx.get(ym)
         for c in COUNTRIES:
-            rec[f"CPI_{c.code}"] = ts["cpi_yoy"].get(c.code, [None] * len(dates))[i]
-            rec[f"Policy_{c.code}"] = ts["policy_rates"].get(c.code, [None] * len(dates))[i] if i < len(ts["policy_dates"]) else None
+            c_arr = ts["cpi_yoy"].get(c.code, [])
+            p_arr = ts["policy_rates"].get(c.code, [])
+            rec[f"CPI_{c.code}"] = c_arr[ci] if (ci is not None and ci < len(c_arr)) else None
+            rec[f"Policy_{c.code}"] = p_arr[pi] if (pi is not None and pi < len(p_arr)) else None
         rows.append(rec)
     return pd.DataFrame(rows)
 
@@ -2133,14 +2229,19 @@ def build_visual_dashboard_tab(payload: dict[str, Any]) -> tuple[list[list[Any]]
         "CPI_MY", "CPI_US", "CPI_CN", "CPI_SG", "CPI_EU", "CPI_JP",
         "Rate_MY", "Rate_US", "Rate_CN", "Rate_SG", "Rate_EU", "Rate_JP",
     ])
-    for i, d_str in enumerate(cpi_dates):
-        rec: list[Any] = [d_str[:7]]
+    cpi_idx = {d[:7]: i for i, d in enumerate(cpi_dates)}
+    pol_idx = {d[:7]: i for i, d in enumerate(pol_dates)}
+    all_months = sorted(set(cpi_idx.keys()) | set(pol_idx.keys()))[-60:]
+    for ym in all_months:
+        rec: list[Any] = [ym]
+        ci = cpi_idx.get(ym)
+        pi = pol_idx.get(ym)
         for cc in key_ctys:
             arr = ts.get("cpi_yoy", {}).get(cc, [])
-            rec.append(arr[i] if i < len(arr) else "")
+            rec.append(arr[ci] if (ci is not None and ci < len(arr) and arr[ci] is not None) else "")
         for cc in key_ctys:
             arr = ts.get("policy_rates", {}).get(cc, [])
-            rec.append(arr[i] if (i < len(pol_dates) and i < len(arr)) else "")
+            rec.append(arr[pi] if (pi is not None and pi < len(arr) and arr[pi] is not None) else "")
         rows.append(rec)
     meta["t4"] = (t4_sr, len(rows))
 
@@ -2399,7 +2500,7 @@ def main() -> None:
     mrn.save_clean_csv(ts_df, p_ts, decimals=2)
     mrn.save_rows_csv(cb_rows, p_cb)
 
-    p_json.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    p_json.write_text(json.dumps(payload, separators=(",", ":"), allow_nan=False), encoding="utf-8")
 
     if args.sync_android_fallback:
         fb_path = BASE_DIR / "android-app" / "app" / "src" / "main" / "assets" / "global_economy_fallback.json"

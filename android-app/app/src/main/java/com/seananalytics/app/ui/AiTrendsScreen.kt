@@ -114,7 +114,10 @@ fun AiTrendsScreen(
     fun openUrl(url: String) {
         if (url.isBlank()) return
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val uri = Uri.parse(url)
+            val scheme = uri.scheme?.lowercase(Locale.US)
+            if (scheme != "https" && scheme != "http") return
+            val intent = Intent(Intent.ACTION_VIEW, uri)
             context.startActivity(intent)
         }
     }
@@ -910,9 +913,9 @@ private fun AiValueChainScreenerCard(
                 ) {
                     AiKpiTile(
                         label = "3M / 1Y",
-                        value = fmtSignedPct(activeLayerSummary.ret1y ?: 0.0),
-                        sub = "3M ${fmtSignedPct(activeLayerSummary.ret3m ?: 0.0)}",
-                        valueColor = signedColor(activeLayerSummary.ret1y ?: 0.0),
+                        value = activeLayerSummary.ret1y?.let { fmtSignedPct(it) } ?: "—",
+                        sub = "3M ${activeLayerSummary.ret3m?.let { fmtSignedPct(it) } ?: "—"}",
+                        valueColor = activeLayerSummary.ret1y?.let { signedColor(it) } ?: TextSecondary,
                         modifier = Modifier.weight(1f)
                     )
                     AiKpiTile(
@@ -999,8 +1002,8 @@ private fun LayerMiniCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val r1y = layer.ret1y ?: 0.0
-    val r3m = layer.ret3m ?: 0.0
+    val r1y = layer.ret1y
+    val r3m = layer.ret3m
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
@@ -1024,8 +1027,8 @@ private fun LayerMiniCard(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = fmtSignedPct(r1y),
-                color = signedColor(r1y),
+                text = r1y?.let { fmtSignedPct(it) } ?: "—",
+                color = r1y?.let { signedColor(it) } ?: TextSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -1035,8 +1038,8 @@ private fun LayerMiniCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "3M ${fmtSignedPct(r3m)}",
-                color = signedColor(r3m),
+                text = "3M ${r3m?.let { fmtSignedPct(it) } ?: "—"}",
+                color = r3m?.let { signedColor(it) } ?: TextSecondary,
                 fontSize = 10.sp
             )
             Text(
@@ -1912,7 +1915,7 @@ private fun SentimentPill(
 
 @Composable
 private fun LinearMeterBar(fraction: Float, color: Color) {
-    val clamped = fraction.coerceIn(0f, 1f)
+    val clamped = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
     Box(
         modifier = Modifier
             .fillMaxWidth()

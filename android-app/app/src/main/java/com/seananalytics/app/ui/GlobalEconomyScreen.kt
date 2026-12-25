@@ -119,7 +119,10 @@ fun GlobalEconomyScreen(
     fun openUrl(url: String) {
         if (url.isBlank()) return
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val uri = Uri.parse(url)
+            val scheme = uri.scheme?.lowercase(Locale.US)
+            if (scheme != "https" && scheme != "http") return
+            val intent = Intent(Intent.ACTION_VIEW, uri)
             context.startActivity(intent)
         }
     }
@@ -572,27 +575,30 @@ private fun BusinessCycleMapCard(
                 }
             }
 
-            // 4-Quadrant Interactive Canvas Scatter Plot
-            val axisPaint = remember {
+            // 4-Quadrant Interactive Canvas Scatter Plot (density-scaled text)
+            val axisTextPx = with(androidx.compose.ui.platform.LocalDensity.current) { 9.sp.toPx() }
+            val quadTextPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.5.sp.toPx() }
+            val dotTextPx = with(androidx.compose.ui.platform.LocalDensity.current) { 9.sp.toPx() }
+            val axisPaint = remember(axisTextPx) {
                 Paint().apply {
                     color = android.graphics.Color.parseColor("#94A3B8")
-                    textSize = 24f
+                    textSize = axisTextPx
                     isAntiAlias = true
                     textAlign = Paint.Align.CENTER
                 }
             }
-            val quadPaint = remember {
+            val quadPaint = remember(quadTextPx) {
                 Paint().apply {
                     color = android.graphics.Color.parseColor("#CBD5E1")
-                    textSize = 23f
+                    textSize = quadTextPx
                     isAntiAlias = true
                     isFakeBoldText = true
                 }
             }
-            val dotLabelPaint = remember {
+            val dotLabelPaint = remember(dotTextPx) {
                 Paint().apply {
                     color = android.graphics.Color.parseColor("#F8FAFC")
-                    textSize = 25f
+                    textSize = dotTextPx
                     isAntiAlias = true
                     isFakeBoldText = true
                     textAlign = Paint.Align.CENTER
@@ -603,7 +609,8 @@ private fun BusinessCycleMapCard(
             val maxGdp = (countries.mapNotNull { it.gdpGrowthYoy }.maxOrNull() ?: 7.0).coerceAtLeast(6.5) + 1.0
             val minCpi = 0.0
             val maxCpi = (countries.mapNotNull { it.cpiYoy }.maxOrNull() ?: 5.5).coerceAtLeast(5.0) + 0.8
-            val midGdp = 2.5
+            val midGdpDm = 1.8
+            val midGdpEm = 3.5
             val midCpi = 3.0
 
             Box(
@@ -653,10 +660,11 @@ private fun BusinessCycleMapCard(
                     fun gx(v: Double): Float = leftPad + (((v - minGdp) / (maxGdp - minGdp)).toFloat().coerceIn(0f, 1f)) * pw
                     fun py(v: Double): Float = topPad + (((maxCpi - v) / (maxCpi - minCpi)).toFloat().coerceIn(0f, 1f)) * ph
 
-                    val splitX = gx(midGdp)
+                    val splitX = gx(midGdpDm)
+                    val splitXEm = gx(midGdpEm)
                     val splitY = py(midCpi)
 
-                    // 4 subtle quadrant fills
+                    // 4 subtle quadrant fills (DM hurdle 1.8% left boundary; EM hurdle 3.5% dashed overlay)
                     drawRect(
                         color = CoralDown.copy(alpha = 0.08f),
                         topLeft = Offset(leftPad, topPad),
@@ -678,10 +686,13 @@ private fun BusinessCycleMapCard(
                         size = Size(leftPad + pw - splitX, topPad + ph - splitY)
                     )
 
-                    // Quadrant divider lines
+                    // Quadrant divider lines (DM 1.8% & EM 3.5% growth hurdles, 3.0% CPI hurdle)
                     val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                    drawLine(SubtleBorder, Offset(splitX, topPad), Offset(splitX, topPad + ph), 1.2.dp.toPx(), pathEffect = dash)
+                    drawLine(ElectricBlue.copy(alpha = 0.65f), Offset(splitX, topPad), Offset(splitX, topPad + ph), 1.2.dp.toPx(), pathEffect = dash)
+                    drawLine(EconAmber.copy(alpha = 0.65f), Offset(splitXEm, topPad), Offset(splitXEm, topPad + ph), 1.2.dp.toPx(), pathEffect = dash)
                     drawLine(SubtleBorder, Offset(leftPad, splitY), Offset(leftPad + pw, splitY), 1.2.dp.toPx(), pathEffect = dash)
+                    drawContext.canvas.nativeCanvas.drawText("DM 1.8%", splitX, topPad + 11.dp.toPx(), axisPaint)
+                    drawContext.canvas.nativeCanvas.drawText("EM 3.5%", splitXEm, topPad + 11.dp.toPx(), axisPaint)
 
                     // Outer axes
                     drawLine(SubtleBorder, Offset(leftPad, topPad), Offset(leftPad, topPad + ph), 1.dp.toPx())
@@ -1323,7 +1334,11 @@ private fun MalaysiaSpotlightCard(
                                 val sign = if (it >= 0) "+" else "-"
                                 "${sign}RM ${String.format(Locale.US, "%.1f", abs(it))}B"
                             } ?: "—",
-                            sub = "Monthly Surplus",
+                            sub = when {
+                                spotlight.tradeBalanceRmB == null -> "Monthly Balance"
+                                spotlight.tradeBalanceRmB >= 0.0 -> "Monthly Surplus"
+                                else -> "Monthly Deficit"
+                            },
                             valueColor = spotlight.tradeBalanceRmB?.let { signedColor(it) } ?: TextSecondary,
                             modifier = Modifier.weight(1f)
                         )
@@ -1512,8 +1527,8 @@ private fun MalaysiaSpotlightCard(
 
 @Composable
 private fun MalaysiaSectorBarRow(item: MalaysiaSectorItem) {
-    val yoy = item.yoyPct ?: 0.0
-    val barCol = if (yoy >= 4.0) EmeraldUp else if (yoy >= 0.0) ElectricBlue else CoralDown
+    val yoy = item.yoyPct
+    val barCol = if (yoy == null) TextSecondary else if (yoy >= 4.0) EmeraldUp else if (yoy >= 0.0) ElectricBlue else CoralDown
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1530,13 +1545,13 @@ private fun MalaysiaSectorBarRow(item: MalaysiaSectorItem) {
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "YoY ${fmtSignedPct(yoy)}",
+                text = if (yoy != null) "YoY ${fmtSignedPct(yoy)}" else "YoY —",
                 color = barCol,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
         }
-        val frac = ((abs(yoy)) / 18.0).coerceIn(0.04, 1.0).toFloat()
+        val frac = if (yoy != null) ((abs(yoy)) / 18.0).coerceIn(0.04, 1.0).toFloat() else 0f
         EconLinearBar(fraction = frac, color = barCol)
     }
 }
@@ -2137,7 +2152,7 @@ private fun EconSentimentPill(
 
 @Composable
 private fun EconLinearBar(fraction: Float, color: Color) {
-    val clamped = fraction.coerceIn(0f, 1f)
+    val clamped = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
     Box(
         modifier = Modifier
             .fillMaxWidth()

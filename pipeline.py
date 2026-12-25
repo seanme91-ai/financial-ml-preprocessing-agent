@@ -19,6 +19,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -614,7 +615,8 @@ def causal_rolling_zscore(series: pd.Series, window: int, use_log: bool = False)
     # Require >= 90% valid observations in window (strictly causal; avoids a 5-day vendor gap wiping out 252 rows)
     min_p = max(1, int(window * 0.90))
     # Ensure we only start after full warmup index >= window - 1 past first valid observation
-    first_valid = s.first_valid_index()
+    # First-valid index safely converted to integer position
+    first_valid_pos = int(np.flatnonzero(s.notna().to_numpy())[0]) if s.notna().any() else None
     mean = s.rolling(window=window, min_periods=min_p).mean()
     std = s.rolling(window=window, min_periods=min_p).std(ddof=1)
 
@@ -623,8 +625,8 @@ def causal_rolling_zscore(series: pd.Series, window: int, use_log: bool = False)
     flat_valid = s.notna() & mean.notna() & (std == 0.0)
     z = z.mask(flat_valid, 0.0)
     z = z.where(s.notna())
-    if first_valid is not None:
-        z.iloc[: first_valid + window - 1] = np.nan
+    if first_valid_pos is not None:
+        z.iloc[: first_valid_pos + window - 1] = np.nan
     return z
 
 
@@ -664,10 +666,13 @@ def audit_and_clean(
     was_monotonic = bool(parsed_dt.is_monotonic_increasing)
 
     # Notes audit
-    notes_non_empty = raw_df.loc[raw_df[notes_col].str.strip() != "", [date_col, notes_col]]
-    notes_entries = [
-        f"{r[date_col]}: {r[notes_col]}" for _, r in notes_non_empty.iterrows()
-    ]
+    if notes_col in raw_df.columns:
+        notes_non_empty = raw_df.loc[raw_df[notes_col].str.strip() != "", [date_col, notes_col]]
+        notes_entries = [
+            f"{r[date_col]}: {r[notes_col]}" for _, r in notes_non_empty.iterrows()
+        ]
+    else:
+        notes_entries = []
 
     # Sort chronologically & drop unparseable dates if any
     work = raw_df.copy()
@@ -675,7 +680,7 @@ def audit_and_clean(
     work = work.dropna(subset=["_dt"]).sort_values("_dt").drop_duplicates(subset=["_dt"], keep="last").reset_index(drop=True)
 
     # Identify weekend rows
-    weekend_mask = work["_dt"].dt.dayofweek >= 5
+    weekend_mask = work["_dt"].dt.day_of_week >= 5
     weekend_dates = work.loc[weekend_mask, "_dt"].dt.strftime("%Y-%m-%d").tolist()
 
     # Anomaly log accumulator
@@ -915,6 +920,31 @@ def audit_and_clean(
         s_cln = clean_num[col]
 
         valid_raw_idx = s_raw.dropna().index
+        if len(valid_raw_idx) == 0:
+            audit_records.append(
+                {
+                    "Column": col,
+                    "Category": ASSET_CATEGORIES.get(col, "Other"),
+                    "Inception_Date": "",
+                    "Last_Valid_Date": "",
+                    "Raw_Missing_Count": n_rows,
+                    "Raw_Missing_Pct": 100.0,
+                    "Pre_Inception_Missing": n_rows,
+                    "Post_Inception_Raw_Missing": 0,
+                    "Max_Post_Inc_Gap_Days": 0,
+                    "Data_Errors_Fixed": corrections_per_col[col],
+                    "Causal_FFill_Imputed": 0,
+                    "Remaining_Post_Inc_Missing": 0,
+                    "Clean_Min": "",
+                    "Clean_Median": "",
+                    "Clean_Max": "",
+                    "Clean_Std": "",
+                    "NonPositive_Count": 0,
+                    "Max_Flat_Streak_Days": 0,
+                    "Imputation_Rule": "Empty column (no valid observations)",
+                }
+            )
+            continue
         first_i = int(valid_raw_idx[0])
         last_i = int(valid_raw_idx[-1])
 
@@ -998,25 +1028,38 @@ def causal_monthly_ttm_sum(date_series: pd.Series, series: pd.Series) -> pd.Seri
     ym_arr = ym.to_numpy()
     out = np.full(len(vals), np.nan, dtype="float64")
 
-    # Track completed prior months in chronological order
-    completed_months: list[tuple[str, float]] = []
+    # Track completed prior months in chronological order keyed by YYYY-MM
+    completed_months: dict[str, float] = {}
     cur_ym = ""
     cur_val = np.nan
+
+    def _prev_11_yms(ym_str: str) -> list[str]:
+        y, mo = int(ym_str[:4]), int(ym_str[5:7])
+        res = []
+        for k in range(1, 12):
+            pm = mo - k
+            py = y
+            while pm <= 0:
+                pm += 12
+                py -= 1
+            res.append(f"{py:04d}-{pm:02d}")
+        return res
 
     for i in range(len(vals)):
         m = ym_arr[i]
         v = vals[i]
         if m != cur_ym:
             if cur_ym and np.isfinite(cur_val):
-                completed_months.append((cur_ym, cur_val))
+                completed_months[cur_ym] = cur_val
             cur_ym = m
             cur_val = v if np.isfinite(v) else np.nan
         elif np.isfinite(v):
             cur_val = v
 
-        if np.isfinite(cur_val) and len(completed_months) >= 11:
-            prior_11 = sum(x[1] for x in completed_months[-11:])
-            out[i] = prior_11 + cur_val
+        if np.isfinite(cur_val):
+            p11 = _prev_11_yms(cur_ym)
+            if all(pm in completed_months for pm in p11):
+                out[i] = sum(completed_months[pm] for pm in p11) + cur_val
 
     return pd.Series(out, index=series.index, dtype="float64")
 
@@ -1055,7 +1098,7 @@ def engineer_cross_asset_ratios(clean_df: pd.DataFrame) -> tuple[pd.DataFrame, l
 
     # 1. Commodities, Refining Cracks, Soy Crush & Inflation/Growth (16)
     add_ratio("Gold_Silver_Ratio", safe_pos_ratio(d["Gold (USD/oz)"], d["Silver (USD/oz)"]), "Commodities & Inflation", "Gold / Silver", "Precious metals risk aversion & industrial-vs-monetary demand gauge", "Ratio")
-    add_ratio("Copper_Gold_Ratio", safe_pos_ratio(d["Copper (USD/lb)"], d["Gold (USD/oz)"]), "Commodities & Inflation", "Copper / Gold", "Classic global industrial growth & reflation vs safe-haven proxy (tracks 10Y yields)", "Ratio")
+    add_ratio("Copper_Gold_Ratio", safe_pos_ratio(d["Copper (USD/lb)"], d["Gold (USD/oz)"]), "Commodities & Inflation", "Copper (USD/lb) / Gold (USD/oz)", "Classic global industrial growth & reflation vs safe-haven proxy (mixed mass unit cancels in log returns/Z-scores)", "Ratio")
     add_ratio("WTI_Gold_Ratio", safe_pos_ratio(d["WTI Crude (USD/bbl)"], d["Gold (USD/oz)"]), "Commodities & Inflation", "WTI / Gold", "Energy purchasing power in gold terms; cyclical inflation impulse", "Ratio")
     add_ratio("Brent_WTI_Ratio", safe_pos_ratio(d["Brent Crude (USD/bbl)"], d["WTI Crude (USD/bbl)"]), "Commodities & Inflation", "Brent / WTI", "Seaborne global crude vs US Cushing benchmark relative valuation", "Ratio")
     add_ratio("Brent_WTI_Spread", d["Brent Crude (USD/bbl)"] - d["WTI Crude (USD/bbl)"], "Commodities & Inflation", "Brent - WTI (USD/bbl)", "US pipeline/storage bottleneck & Atlantic basin crude premium (valid even when WTI < 0)", "Spread")
@@ -1067,7 +1110,7 @@ def engineer_cross_asset_ratios(clean_df: pd.DataFrame) -> tuple[pd.DataFrame, l
     add_ratio("Copper_WTI_Ratio", safe_pos_ratio(d["Copper (USD/lb)"], d["WTI Crude (USD/bbl)"]), "Commodities & Inflation", "Copper / WTI", "Electrification/industrial metals demand vs fossil energy cost", "Ratio")
     add_ratio("Soybeans_Corn_Ratio", safe_pos_ratio(d["Soybeans (USc/bu)"], d["Corn (USc/bu)"]), "Commodities & Inflation", "Soybeans / Corn", "US Midwest planting-acreage incentive ratio (~2.5 equilibrium)", "Ratio")
     add_ratio("Wheat_Corn_Ratio", safe_pos_ratio(d["Wheat (USc/bu)"], d["Corn (USc/bu)"]), "Commodities & Inflation", "Wheat / Corn", "Food-grain vs feed-grain substitution & geopolitical food-inflation gauge", "Ratio")
-    add_ratio("SoyOil_SoyMeal_Ratio", safe_pos_ratio(d["Soybean Oil (USc/lb)"], d["Soybean Meal (USD/st)"]), "Commodities & Inflation", "Soybean Oil / Soybean Meal", "Biofuel/vegetable-oil share vs livestock-feed protein demand within the soy complex", "Ratio")
+    add_ratio("SoyOil_SoyMeal_Ratio", safe_pos_ratio(d["Soybean Oil (USc/lb)"], d["Soybean Meal (USD/st)"]), "Commodities & Inflation", "SoyOil (USc/lb) / SoyMeal (USD/st)", "Biofuel/vegetable-oil share vs livestock-feed protein demand (mixed unit constant cancels in log returns/Z-scores)", "Ratio")
     add_ratio("Soybean_Crush_Spread", (d["Soybean Meal (USD/st)"] * 0.022) + (d["Soybean Oil (USc/lb)"] * 0.11) - (d["Soybeans (USc/bu)"] / 100.0), "Commodities & Inflation", "0.022*SoyMeal + 0.11*SoyOil - Soybeans/100 (USD/bu)", "Classic CBOT soybean board crush processing margin (USD per bushel)", "Spread")
     add_ratio("Coffee_Sugar_Ratio", safe_pos_ratio(d["Coffee (USc/lb)"], d["Sugar (USc/lb)"]), "Commodities & Inflation", "Coffee / Sugar", "Soft commodities relative supply/Brazil weather & discretionary ag ratio", "Ratio")
 
@@ -1284,7 +1327,7 @@ def build_ml_dataset(
 
     # 1. Calendar features (4)
     cal_names = ["day_of_week", "month", "quarter", "is_month_end"]
-    add_feat("day_of_week", dt.dt.dayofweek.astype("int64"), "Calendar", "dayofweek(Date)", "Weekday index (0=Mon .. 4=Fri) for day-of-week seasonality", "Integer", "Deterministic calendar feature")
+    add_feat("day_of_week", dt.dt.day_of_week.astype("int64"), "Calendar", "day_of_week(Date)", "Weekday index (0=Mon .. 4=Fri) for day-of-week seasonality", "Integer", "Deterministic calendar feature")
     add_feat("month", dt.dt.month.astype("int64"), "Calendar", "month(Date)", "Calendar month (1..12) for monthly seasonality", "Integer", "Deterministic calendar feature")
     add_feat("quarter", dt.dt.quarter.astype("int64"), "Calendar", "quarter(Date)", "Calendar quarter (1..4) for earnings/rebalance seasonality", "Integer", "Deterministic calendar feature")
     # Strictly calendar-deterministic month-end indicator (no shift(-1) dependency on dataset end)
@@ -1316,8 +1359,8 @@ def build_ml_dataset(
                 f"{col}[t] - {col}[t-1]",
                 f"1-day first difference in {col}",
                 "1d First Difference",
-                "Stationary signed change; handles negative deficits/rates cleanly"
-                + (" (late inception)" if col in late_inception_assets else ""),
+                "Stationary signed change; handles negative values/rates cleanly"
+                + (" (late inception / gapped)" if col in late_inception_assets else ""),
             )
         else:
             fname = f"ret1d_{slug}"
@@ -1535,19 +1578,36 @@ def build_ml_dataset(
         )
 
     # 7. US Macro Growth, Excess Liquidity, Fiscal, Trade, Inflation & CapEx Impulses (12 cols)
+    # Use exact calendar prior-year lookup (Date - 1 Year, backward asof) instead of periods=252 on ~261-weekday grid
+    def _calendar_yoy_log_pct(ser: pd.Series) -> pd.Series:
+        s_clean = pd.to_numeric(ser, errors="coerce").replace([np.inf, -np.inf], np.nan)
+        cur_df = pd.DataFrame({"_dt": dt, "_cur": s_clean.to_numpy(dtype="float64")})
+        ref_df = cur_df[["_dt", "_cur"]].rename(columns={"_dt": "_ref_dt", "_cur": "_prev"}).dropna(subset=["_prev"]).sort_values("_ref_dt")
+        if ref_df.empty:
+            return pd.Series(np.nan, index=ser.index, dtype="float64")
+        probe = pd.DataFrame({"_target_dt": dt - pd.DateOffset(years=1), "_orig_idx": np.arange(len(dt))}).sort_values("_target_dt")
+        merged = pd.merge_asof(probe, ref_df, left_on="_target_dt", right_on="_ref_dt", direction="backward", tolerance=pd.Timedelta(days=14))
+        merged = merged.sort_values("_orig_idx")
+        prev_vals = merged["_prev"].to_numpy(dtype="float64")
+        cur_vals = cur_df["_cur"].to_numpy(dtype="float64")
+        out_arr = np.full(len(cur_vals), np.nan, dtype="float64")
+        ok = np.isfinite(cur_vals) & np.isfinite(prev_vals) & (cur_vals > 0.0) & (prev_vals > 0.0)
+        out_arr[ok] = 100.0 * np.log(cur_vals[ok] / prev_vals[ok])
+        return pd.Series(out_arr, index=ser.index, dtype="float64")
+
     if "US M2 Money Stock (M2SL, B USD)" in clean_df.columns and "US Real GDP (GDPC1, B 2017 USD)" in clean_df.columns:
-        g_m = safe_log_ret(clean_df["US M2 Money Stock (M2SL, B USD)"], periods=252) * 100.0
-        g_y = safe_log_ret(clean_df["US Real GDP (GDPC1, B 2017 USD)"], periods=252) * 100.0
-        add_feat("macro_yoy_m2", g_m, "US Macro YoY Growth", "100 * ln(M2SL[t] / M2SL[t-252])", "US M2 Money Stock YoY growth rate g_M (%)", "252d Log Growth (%)")
-        add_feat("macro_yoy_gdpc1", g_y, "US Macro YoY Growth", "100 * ln(GDPC1[t] / GDPC1[t-252])", "US Real GDP YoY growth rate g_Y (%)", "252d Log Growth (%)")
+        g_m = _calendar_yoy_log_pct(clean_df["US M2 Money Stock (M2SL, B USD)"])
+        g_y = _calendar_yoy_log_pct(clean_df["US Real GDP (GDPC1, B 2017 USD)"])
+        add_feat("macro_yoy_m2", g_m, "US Macro YoY Growth", "100 * ln(M2SL[t] / M2SL[t-1Y])", "US M2 Money Stock calendar YoY growth rate g_M (%)", "Calendar 1Y Log Growth (%)")
+        add_feat("macro_yoy_gdpc1", g_y, "US Macro YoY Growth", "100 * ln(GDPC1[t] / GDPC1[t-1Y])", "US Real GDP calendar YoY growth rate g_Y (%)", "Calendar 1Y Log Growth (%)")
         add_feat("macro_excess_liq_gm_gy", g_m - g_y, "US Macro Liquidity Impulse", "g_M - g_Y (pct pts)", "US excess monetary liquidity growth over real GDP growth (g_M - g_Y)", "Spread (pct pts)")
     if "US CPI (CPIAUCSL, Index)" in clean_df.columns:
-        cpi_yoy = safe_log_ret(clean_df["US CPI (CPIAUCSL, Index)"], periods=252) * 100.0
-        add_feat("macro_yoy_cpi", cpi_yoy, "US Macro Inflation", "100 * ln(CPIAUCSL[t] / CPIAUCSL[t-252])", "US Headline CPI YoY inflation rate pi (%)", "252d Log Growth (%)")
+        cpi_yoy = _calendar_yoy_log_pct(clean_df["US CPI (CPIAUCSL, Index)"])
+        add_feat("macro_yoy_cpi", cpi_yoy, "US Macro Inflation", "100 * ln(CPIAUCSL[t] / CPIAUCSL[t-1Y])", "US Headline CPI calendar YoY inflation rate pi (%)", "Calendar 1Y Log Growth (%)")
         add_feat("macro_chg21d_cpi_yoy", cpi_yoy.diff(21), "US Macro Inflation Impulse", "pi[t] - pi[t-21]", "21-trading-day (~1M) change in US CPI YoY inflation (Delta pi)", "21d First Difference")
     if "US PPI All Comm (PPIACO, Index)" in clean_df.columns:
-        ppi_yoy = safe_log_ret(clean_df["US PPI All Comm (PPIACO, Index)"], periods=252) * 100.0
-        add_feat("macro_yoy_ppi", ppi_yoy, "US Macro Inflation", "100 * ln(PPIACO[t] / PPIACO[t-252])", "US PPI All Commodities YoY inflation (%)", "252d Log Growth (%)")
+        ppi_yoy = _calendar_yoy_log_pct(clean_df["US PPI All Comm (PPIACO, Index)"])
+        add_feat("macro_yoy_ppi", ppi_yoy, "US Macro Inflation", "100 * ln(PPIACO[t] / PPIACO[t-1Y])", "US PPI All Commodities calendar YoY inflation (%)", "Calendar 1Y Log Growth (%)")
     if "US 10Y TIPS Real Yield (DFII10, pct)" in clean_df.columns:
         add_feat("macro_chg21d_dfii10", clean_df["US 10Y TIPS Real Yield (DFII10, pct)"].diff(21), "US Macro Real Rate Impulse", "DFII10[t] - DFII10[t-21]", "21-trading-day (~1M) change in 10Y TIPS Real Yield (Delta r_real)", "21d First Difference")
     if "US 10Y Real Rate (REAINTRATREARAT10Y, pct)" in clean_df.columns:
@@ -1585,6 +1645,10 @@ def build_ml_dataset(
         axis=1,
     )
 
+    core_first_dt = base_df.loc[is_core_ready == 1, "Date"].iloc[0] if int(is_core_ready.sum()) > 0 else "N/A"
+    full_first_dt = base_df.loc[is_full_ready == 1, "Date"].iloc[0] if int(is_full_ready.sum()) > 0 else "N/A"
+    excl_short = "BNDX, CN 5Y LPR, UK 6M, UK 30Y, US HY OAS (3Y FRED cap)"
+
     ml_dict.extend(
         [
             {
@@ -1601,21 +1665,21 @@ def build_ml_dataset(
                 "Tab": "ML_Ready_Dataset",
                 "Column_Name": "is_core_ml_ready",
                 "Category": "ML Readiness Flag",
-                "Formula_or_Source": "1 if all core (non-BNDX, non-CN5Y-LPR) features non-null else 0",
-                "Economic_Meaning": "Clean training-row mask for longest ~18-year multi-asset history (post-252d warmup)",
+                "Formula_or_Source": f"1 if all {len(core_signal_cols)} core features (excl. {excl_short}) non-null else 0",
+                "Economic_Meaning": f"Clean training-row mask for core multi-asset history starting {core_first_dt}",
                 "Transformation": "Binary (0/1)",
-                "Inception_Date": clean_df["Date"].iloc[0],
-                "ML_Notes": "Filter is_core_ml_ready == 1 for zero-NaN core ML datasets (~2008-2026)",
+                "Inception_Date": core_first_dt,
+                "ML_Notes": f"Filter is_core_ml_ready == 1 for zero-NaN core ML datasets ({core_first_dt[:4]}-{clean_df['Date'].iloc[-1][:4]})",
             },
             {
                 "Tab": "ML_Ready_Dataset",
                 "Column_Name": "is_full_ml_ready",
                 "Category": "ML Readiness Flag",
-                "Formula_or_Source": "1 if 100% of all ML features (incl. BNDX & CN 5Y LPR) non-null else 0",
-                "Economic_Meaning": f"Clean training-row mask when ALL {len(all_signal_cols)} signal features are populated (post-2019-08)",
+                "Formula_or_Source": f"1 if 100% of all {len(all_signal_cols)} signal features (incl. {excl_short}) non-null else 0",
+                "Economic_Meaning": f"Clean training-row mask when ALL {len(all_signal_cols)} signal features are populated (starts {full_first_dt}; slides forward with FRED 3Y BAMLH0A0HYM2 cap)",
                 "Transformation": "Binary (0/1)",
-                "Inception_Date": clean_df["Date"].iloc[0],
-                "ML_Notes": "Filter is_full_ml_ready == 1 for complete-feature ML training (~2019-2026)",
+                "Inception_Date": full_first_dt,
+                "ML_Notes": "Filter is_full_ml_ready == 1 for complete-feature ML training (subject to UK 6M BoE gaps & HY OAS 3Y window)",
             },
         ]
     )
@@ -1629,32 +1693,39 @@ def build_summary_sheet(
     anomaly_log: list[dict[str, Any]],
     ratios_df: pd.DataFrame,
     ml_df: pd.DataFrame,
+    source_id: str = "",
 ) -> list[list[Any]]:
     """Build clean multi-section tabular rows for the Summary_and_Data_Quality tab."""
     core_ready_cnt = int(ml_df["is_core_ml_ready"].sum())
     full_ready_cnt = int(ml_df["is_full_ml_ready"].sum())
-    core_first = ml_df.loc[ml_df["is_core_ml_ready"] == 1, "Date"].iloc[0] if core_ready_cnt > 0 else ""
-    full_first = ml_df.loc[ml_df["is_full_ml_ready"] == 1, "Date"].iloc[0] if full_ready_cnt > 0 else ""
+    core_first = ml_df.loc[ml_df["is_core_ml_ready"] == 1, "Date"].iloc[0] if core_ready_cnt > 0 else "N/A"
+    full_first = ml_df.loc[ml_df["is_full_ml_ready"] == 1, "Date"].iloc[0] if full_ready_cnt > 0 else "N/A"
+    na_by_col = col_audit_df.loc[col_audit_df["Remaining_Post_Inc_Missing"] > 0, ["Column", "Remaining_Post_Inc_Missing"]]
+    na_detail = (
+        "; ".join(f"{r['Column']} ({int(r['Remaining_Post_Inc_Missing'])})" for _, r in na_by_col.iterrows())
+        if not na_by_col.empty
+        else "None (0 post-inception NaNs)"
+    )
 
     rows: list[list[Any]] = []
     # Section 1: Executive Summary
     rows.append(["SECTION 1: EXECUTIVE SUMMARY & PIPELINE METADATA", "", "", ""])
     rows.append(["Metric", "Value", "Details / Rationale", "Status"])
     summary_items = [
-        ("Source Google Sheet ID", DEFAULT_SOURCE_ID, "Financial Data Updates (tab: Sheet1)", "Verified"),
+        ("Source Google Sheet ID", source_id or DEFAULT_SOURCE_ID or "Local CSV", "Financial Data Updates (tab: Sheet1)", "Verified"),
         ("Raw Dimensions", f"{exec_meta['raw_rows']} rows x {exec_meta['raw_cols']} cols", f"{exec_meta['clean_numeric_cols']} numeric market series + Date + Notes", "Audited"),
-        ("Clean Weekday Panel", f"{exec_meta['clean_rows']} rows x {exec_meta['clean_numeric_cols']} numeric series", f"Date span: {exec_meta['start_date']} to {exec_meta['end_date']} (0 missing weekdays)", "Clean"),
+        ("Clean Weekday Panel", f"{exec_meta['clean_rows']} rows x {exec_meta['clean_numeric_cols']} numeric series", f"Date span: {exec_meta['start_date']} to {exec_meta['end_date']} ({exec_meta['missing_weekdays_in_clean']} missing weekdays)", "Clean"),
         ("Chronological Order & Duplicates", f"Monotonic={exec_meta['was_monotonic']}, Duplicates={exec_meta['duplicate_dates']}, BadDates={exec_meta['unparseable_dates']}", "Sorted ascending by Date", "Pass"),
-        ("Weekend Rows Dropped", str(exec_meta["weekend_rows_dropped"]), f"Dropped Sat {exec_meta['weekend_dates']} (duplicate Fri closes + cross-vendor USD/CNY +7.33% artifact)", "Fixed"),
-        ("Notes Column Audit", f"{exec_meta['notes_non_empty_count']} non-empty row", exec_meta["notes_entries"], "Archived & Dropped from ML"),
+        ("Weekend Rows Dropped", str(exec_meta["weekend_rows_dropped"]), f"Dropped weekend row(s): {exec_meta['weekend_dates'] or 'None'}", "Fixed"),
+        ("Notes Column Audit", f"{exec_meta['notes_non_empty_count']} non-empty row(s)", exec_meta["notes_entries"], "Archived & Dropped from ML"),
         ("Literal 'nan' Strings Parsed", str(exec_meta["total_literal_nan_parsed"]), "Found in HK Base Rate (pct) on HK bank holidays", "Fixed"),
-        ("Data Corruption Cells Fixed", str(exec_meta["total_data_errors_fixed"]), "1 HK HIBOR 100x error (199.29->1.9929), 16 Aug-2008 DD/MM swapped FX cells, 1 USD/CNY 2011-07-18 bad tick", "Fixed & Logged"),
-        ("Post-Inception Causal FFill Imputed", str(exec_meta["total_cells_imputed"]), f"Traded assets: ffill(limit={TRADED_FFILL_LIMIT}d) for global holidays; Policy rates: causal ffill; ZERO pre-inception backfill", "Zero Lookahead"),
-        ("Remaining Post-Inception NaNs", str(exec_meta["total_remaining_post_inc_na"]), "Only 16 vendor-outage cells in Aug 2008 (FX) & Apr 2009 (Brent); 0 post-inception NaNs from May 2009 to Nov 2026", "Guarded"),
+        ("Data Corruption Cells Fixed", str(exec_meta["total_data_errors_fixed"]), "Historical vendor-error repairs (HK HIBOR 100x, Aug-2008 FX DD/MM swaps, USD/CNY bad tick); see Section 2", "Fixed & Logged"),
+        ("Post-Inception Causal FFill Imputed", str(exec_meta["total_cells_imputed"]), f"Traded assets: ffill(limit={TRADED_FFILL_LIMIT}d) for global holidays; Policy/macro: causal ffill; ZERO pre-inception backfill", "Zero Lookahead"),
+        ("Remaining Post-Inception NaNs", str(exec_meta["total_remaining_post_inc_na"]), f"Unfilled post-inception gaps beyond ffill limit: {na_detail}", "Guarded"),
         ("Cross-Asset Ratios & Spreads", f"{ratios_df.shape[1] - 1} engineered series", "6 economic categories incl. FX-adjusted USD equity ratios & sovereign curves; all guarded for <= 0", "Published"),
-        ("ML-Ready Feature Matrix", f"{ml_df.shape[0]} rows x {ml_df.shape[1]} cols", "Strictly causal returns, diffs, 21d/63d momentum, 63d/252d rolling Z-scores, 21d realized vol, calendar & readiness flags", "Published"),
-        ("Core ML-Ready Rows (is_core_ml_ready=1)", f"{core_ready_cnt} rows ({round(100*core_ready_cnt/len(ml_df), 1)}%)", f"First ready date: {core_first} (excludes only late-inception BNDX & China 5Y LPR)", "Ready for ML"),
-        ("Full ML-Ready Rows (is_full_ml_ready=1)", f"{full_ready_cnt} rows ({round(100*full_ready_cnt/len(ml_df), 1)}%)", f"First ready date: {full_first} (100% of all {ml_df.shape[1] - 8} signal features populated)", "Ready for ML"),
+        ("ML-Ready Feature Matrix", f"{ml_df.shape[0]} rows x {ml_df.shape[1]} cols", "Strictly causal returns, diffs, calendar-YoY macro, 21d/63d momentum, 63d/252d Z-scores, 21d vol & readiness flags", "Published"),
+        ("Core ML-Ready Rows (is_core_ml_ready=1)", f"{core_ready_cnt} rows ({round(100*core_ready_cnt/len(ml_df), 1)}%)", f"First ready date: {core_first} (excludes BNDX, CN 5Y LPR, UK 6M, UK 30Y, US HY OAS)", "Ready for ML"),
+        ("Full ML-Ready Rows (is_full_ml_ready=1)", f"{full_ready_cnt} rows ({round(100*full_ready_cnt/len(ml_df), 1)}%)", f"First ready date: {full_first} (100% of all {ml_df.shape[1] - 8} signal features populated; constrained by UK 6M gaps & 3Y FRED HY OAS cap)", "Ready for ML"),
     ]
     for item in summary_items:
         rows.append(list(item))
@@ -1729,7 +1800,7 @@ def build_feature_dictionary(
                 "ML_Notes": (
                     "Non-stationary rate/signed flow; use chg1d_* in ML_Ready_Dataset"
                     if col in DIFF_TRANSFORM_COLS
-                    else "Non-stationary price/macro level; use ret1d_* or macro_yoy_* in ML_Ready_Dataset"
+                    else "Non-stationary price/macro level; use ret1d_* (and macro_yoy_* for CPI/PPI/M2/GDPC1) in ML_Ready_Dataset"
                 ),
             }
         )
@@ -1776,11 +1847,10 @@ def save_clean_csv(df: pd.DataFrame, path: Path, decimals: int = 6) -> None:
             out[col] = out[col].replace([np.inf, -np.inf], np.nan).round(decimals)
     out.to_csv(path, index=False, na_rep="")
 
-    # Hard verification: zero literal inf / -inf / NaN tokens
+    # Hard verification: zero literal inf / -inf / NaN / Infinity tokens anywhere in CSV cells
     txt = path.read_text(encoding="utf-8")
-    for bad_tok in [",inf,", ",-inf,", ",NaN,", ",nan,"]:
-        if bad_tok in txt:
-            raise ValueError(f"Found forbidden literal token {bad_tok} in {path}")
+    if re.search(r"(?:^|,)[+-]?(?:inf|infinity|nan)(?=,|\r?$)", txt, flags=re.IGNORECASE | re.MULTILINE):
+        raise ValueError(f"Found forbidden literal non-finite token in {path}")
 
 
 def save_mobile_json(clean_df: pd.DataFrame, path: Path) -> None:
@@ -1818,7 +1888,7 @@ def save_mobile_json(clean_df: pd.DataFrame, path: Path) -> None:
         "dates": dates,
         "series": series_out,
     }
-    path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    path.write_text(json.dumps(payload, separators=(",", ":"), allow_nan=False), encoding="utf-8")
 
 
 def save_rows_csv(rows: list[list[Any]], path: Path) -> None:
@@ -2376,7 +2446,7 @@ def main() -> None:
     ml_df, ml_meta = build_ml_dataset(clean_df, ratios_df)
 
     # Summary & Feature Dictionary
-    summary_rows = build_summary_sheet(exec_meta, col_audit_df, anomaly_log, ratios_df, ml_df)
+    summary_rows = build_summary_sheet(exec_meta, col_audit_df, anomaly_log, ratios_df, ml_df, source_id=args.source_id)
     feat_dict_df = build_feature_dictionary(clean_df, ratio_meta, ml_meta)
 
     # Save all 5 processed CSVs
@@ -2410,14 +2480,12 @@ def main() -> None:
     print(f"  ML_Ready_Dataset         : {len(ml_df)+1} rows x {len(ml_df.columns)} cols")
     print(f"  Feature_Dictionary       : {len(feat_dict_df)+1} rows x {len(feat_dict_df.columns)} cols")
     print(f"  Estimated Total Cells    : {total_cells:,} (limit: 10,000,000)")
-    print(
-        f"  is_core_ml_ready == 1    : {int(ml_df['is_core_ml_ready'].sum())} rows "
-        f"(first: {ml_df.loc[ml_df['is_core_ml_ready'] == 1, 'Date'].iloc[0]})"
-    )
-    print(
-        f"  is_full_ml_ready == 1    : {int(ml_df['is_full_ml_ready'].sum())} rows "
-        f"(first: {ml_df.loc[ml_df['is_full_ml_ready'] == 1, 'Date'].iloc[0]})"
-    )
+    core_cnt = int(ml_df["is_core_ml_ready"].sum())
+    full_cnt = int(ml_df["is_full_ml_ready"].sum())
+    core_first = ml_df.loc[ml_df["is_core_ml_ready"] == 1, "Date"].iloc[0] if core_cnt > 0 else "N/A"
+    full_first = ml_df.loc[ml_df["is_full_ml_ready"] == 1, "Date"].iloc[0] if full_cnt > 0 else "N/A"
+    print(f"  is_core_ml_ready == 1    : {core_cnt} rows (first: {core_first})")
+    print(f"  is_full_ml_ready == 1    : {full_cnt} rows (first: {full_first})")
 
     if not args.skip_upload:
         tab_csv_map = [

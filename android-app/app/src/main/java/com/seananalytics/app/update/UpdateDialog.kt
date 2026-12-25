@@ -161,9 +161,9 @@ fun AppUpdateDialog(
                     val totMb = if (state.totalBytes > 0) state.totalBytes / (1024.0 * 1024.0) else null
                     Text(
                         text = if (totMb != null && progress != null) {
-                            String.format("Downloading: %.1f / %.1f MB (%d%%)", dlMb, totMb, (progress * 100).toInt())
+                            String.format(java.util.Locale.US, "Downloading: %.1f / %.1f MB (%d%%)", dlMb, totMb, (progress * 100).toInt())
                         } else {
-                            String.format("Downloading: %.1f MB...", dlMb)
+                            String.format(java.util.Locale.US, "Downloading: %.1f MB...", dlMb)
                         },
                         color = ElectricBlue,
                         fontSize = 12.sp,

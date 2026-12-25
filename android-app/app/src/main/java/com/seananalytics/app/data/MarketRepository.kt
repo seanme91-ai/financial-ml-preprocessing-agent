@@ -25,7 +25,12 @@ class MarketRepository(private val context: Context) {
             runCatching {
                 val jsonText = fetchUrl(REMOTE_DATA_URL)
                 val parsed = parseDataset(jsonText, sourceLabel = "Live GitHub")
-                cacheFile.writeText(jsonText, Charsets.UTF_8)
+                val tmpFile = File(context.filesDir, "$CACHE_FILENAME.tmp")
+                tmpFile.writeText(jsonText, Charsets.UTF_8)
+                if (!tmpFile.renameTo(cacheFile)) {
+                    cacheFile.writeText(jsonText, Charsets.UTF_8)
+                    tmpFile.delete()
+                }
                 parsed
             }.onSuccess { return@withContext Result.success(it) }
 

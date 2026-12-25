@@ -5,7 +5,7 @@ Full-Sample PCA, Strictly Causal Rolling PCA, Maximum Likelihood Factor Analysis
 
 Reads the ML-ready feature dataset prepared by Agent 2 (Preprocessed Data Google Sheet,
 tab `ML_Ready_Dataset`, or local `data/processed/ML_Ready_Dataset.csv`) and publishes
-9 richly structured, formatted analytical tabs to the destination Google Sheet
+10 richly structured, formatted analytical tabs to the destination Google Sheet
 (`Data Exploration - PCA, FA, Clustering`).
 
 Usage:
@@ -27,6 +27,7 @@ import csv
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -665,18 +666,25 @@ def run_rolling_pca(
     for idx in range(n_roll):
         end = idx + window
         # Slow (252d) strictly causal window [end-window .. end-1]
+        # Exclude strictly zero-variance columns to avoid injecting spurious unit eigenvalues (lambda=1.0)
         W_slow = X_raw[end - window : end]
         std_s = np.std(W_slow, axis=0, ddof=1)
         mean_s = np.mean(W_slow, axis=0)
-        std_safe = np.where(std_s > 1e-12, std_s, 1.0)
-        Zs = (W_slow - mean_s) / std_safe
-        Rs = (Zs.T @ Zs) / (window - 1)
-        Rs = 0.5 * (Rs + Rs.T)
-        np.fill_diagonal(Rs, 1.0)
-
-        ev_asc, ec_asc = np.linalg.eigh(Rs)
-        ev = np.clip(ev_asc[::-1], 0.0, None)
-        ec = ec_asc[:, ::-1]
+        act_s = std_s > 1e-12
+        n_act_s = int(np.sum(act_s))
+        ev = np.zeros(p, dtype=np.float64)
+        ec = np.zeros((p, p), dtype=np.float64)
+        if n_act_s >= 2:
+            Zs = (W_slow[:, act_s] - mean_s[act_s]) / std_s[act_s]
+            Rs = (Zs.T @ Zs) / (window - 1)
+            Rs = 0.5 * (Rs + Rs.T)
+            np.fill_diagonal(Rs, 1.0)
+            ev_asc, ec_asc = np.linalg.eigh(Rs)
+            ev[:n_act_s] = np.clip(ev_asc[::-1], 0.0, None)
+            ec[np.ix_(act_s, np.arange(n_act_s))] = ec_asc[:, ::-1]
+        elif n_act_s == 1:
+            ev[0] = 1.0
+            ec[int(np.flatnonzero(act_s)[0]), 0] = 1.0
 
         total_ev = float(np.sum(ev))
         vexp = ev / total_ev if total_ev > 0 else np.zeros(p)
@@ -718,19 +726,25 @@ def run_rolling_pca(
             pc1_drift_21d[idx] = max(0.0, 1.0 - min(1.0, cos_sim))
 
         # Fast (63d) strictly causal window [end-fast_window .. end-1]
+        # Exclude strictly zero-variance columns to avoid injecting spurious lambda=1.0 eigenvalues
         W_fast = X_raw[end - fast_window : end]
         std_f = np.std(W_fast, axis=0, ddof=1)
         mean_f = np.mean(W_fast, axis=0)
-        std_fs = np.where(std_f > 1e-12, std_f, 1.0)
-        Zf = (W_fast - mean_f) / std_fs
-        Rf = (Zf.T @ Zf) / (fast_window - 1)
-        Rf = 0.5 * (Rf + Rf.T)
-        np.fill_diagonal(Rf, 1.0)
-        ev_f = np.clip(np.linalg.eigvalsh(Rf)[::-1], 0.0, None)
-        tot_f = float(np.sum(ev_f))
-        if tot_f > 0:
-            pc1_var_fast[idx] = 100.0 * ev_f[0] / tot_f
-            ar5_fast[idx] = 100.0 * float(np.sum(ev_f[:5])) / tot_f
+        act_f = std_f > 1e-12
+        n_act_f = int(np.sum(act_f))
+        if n_act_f >= 2:
+            Zf = (W_fast[:, act_f] - mean_f[act_f]) / std_f[act_f]
+            Rf = (Zf.T @ Zf) / (fast_window - 1)
+            Rf = 0.5 * (Rf + Rf.T)
+            np.fill_diagonal(Rf, 1.0)
+            ev_f = np.clip(np.linalg.eigvalsh(Rf)[::-1], 0.0, None)
+            tot_f = float(np.sum(ev_f))
+            if tot_f > 0:
+                pc1_var_fast[idx] = 100.0 * ev_f[0] / tot_f
+                ar5_fast[idx] = 100.0 * float(np.sum(ev_f[:5])) / tot_f
+        elif n_act_f == 1:
+            pc1_var_fast[idx] = 100.0
+            ar5_fast[idx] = 100.0
 
     # Strictly causal 252d rolling Z-score of Absorption Ratio (Top 5)
     ar5_series = pd.Series(ar5)
@@ -881,8 +895,8 @@ def compute_kmo_and_bartlett(R: np.ndarray, n: int) -> dict[str, Any]:
 def varimax_rotation(
     Phi: np.ndarray,
     kaiser_normalize: bool = True,
-    max_iter: int = 500,
-    tol: float = 1e-7,
+    max_iter: int = 1000,
+    tol: float = 1e-10,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Kaiser-normalized orthogonal Varimax rotation using SVD algorithm."""
     p, m = Phi.shape
@@ -930,7 +944,7 @@ def promax_rotation(
 
     # Target matrix preserving sign
     P_target = np.sign(H) * (np.abs(H) ** kappa)
-    # Least-squares transformation: H @ Q ~= P_target
+    # Least-squares transformation matching R stats::promax convention (varimax_loadings @ Q ~= P_target)
     Q, _, _, _ = np.linalg.lstsq(varimax_loadings, P_target, rcond=None)
     # Normalize columns of Q so implied factor variances = 1
     Q_inv = np.linalg.inv(Q)
@@ -1021,15 +1035,15 @@ def run_factor_analysis(
             factor_corr[:, k] *= -1.0
             factor_corr[k, k] = 1.0
 
-    # Communalities, uniqueness, Hofmann complexity
+    # Communalities, uniqueness (use MLFA psi directly to preserve Heywood bound & res.fun consistency), Hofmann complexity
     communalities = np.sum(L_varimax ** 2, axis=1)
-    uniquenesses = np.clip(1.0 - communalities, 0.0, 1.0)
+    uniquenesses = psi.copy()
     l2_sum = np.sum(L_varimax ** 2, axis=1)
     l4_sum = np.sum(L_varimax ** 4, axis=1)
     complexity = np.where(l4_sum > 1e-12, (l2_sum ** 2) / l4_sum, 1.0)
 
     # Model-implied correlation matrix & fit diagnostics
-    R_hat = L_varimax @ L_varimax.T + np.diag(uniquenesses)
+    R_hat = L_varimax @ L_varimax.T + np.diag(psi)
     resid = R - R_hat
     off_mask = ~np.eye(p, dtype=bool)
     rmsr = float(np.sqrt(np.mean(resid[off_mask] ** 2)))
@@ -1543,24 +1557,33 @@ def run_universe_sensitivities(ml_df: pd.DataFrame, daily_35_cols: list[str]) ->
         winsor=True,
     )
 
-    core_42_cols = [
+    core_ext_cols = [
         c for c in ml_df.columns
         if (c.startswith("ret1d_") or c.startswith("chg1d_")) and c not in LATE_INCEPTION_COLS
     ]
     eval_universe(
-        f"Sensitivity B: Core_{len(core_42_cols)} (incl. 7 Stepped Policy/Monthly Rates)",
-        ml_df.loc[core_mask, core_42_cols],
-        "Includes stepped central bank rates (95%-99.8% zeros); dilutes PC1% and adds noise eigenvalues",
+        f"Sensitivity B: Core_{len(core_ext_cols)} (incl. Stepped Policy, Curve Tenors & Macro)",
+        ml_df.loc[core_mask, core_ext_cols],
+        "All non-late-inception ret1d_/chg1d_ cols (adds stepped policy rates, sovereign curve tenors & FRED macro)",
         winsor=False,
     )
 
-    daily_36_cols = daily_35_cols + (["ret1d_bndx"] if "ret1d_bndx" in ml_df.columns else [])
-    eval_universe(
-        f"Sensitivity C: Post-2019 Daily_{len(daily_36_cols)} (incl. BNDX, 2019-2026)",
-        ml_df.loc[full_mask, daily_36_cols],
-        "Modern post-2019 regime (COVID + inflation shock + AI era) including Global Agg Bond (BNDX)",
-        winsor=False,
-    )
+    daily_plus_bndx_cols = daily_35_cols + (["ret1d_bndx"] if "ret1d_bndx" in ml_df.columns else [])
+    bndx_mask = (ml_df["Date"].astype(str) >= "2019-01-01") & ml_df[daily_plus_bndx_cols].notna().all(axis=1)
+    if int(bndx_mask.sum()) >= 50:
+        eval_universe(
+            f"Sensitivity C: Post-2019 Daily_{len(daily_plus_bndx_cols)} (incl. BNDX, 2019+)",
+            ml_df.loc[bndx_mask, daily_plus_bndx_cols],
+            "Modern post-2019 regime (COVID + inflation shock + AI era) incl. BNDX; avoids HY OAS 3Y cap & UK 6M gaps",
+            winsor=False,
+        )
+    else:
+        eval_universe(
+            f"Sensitivity C: Full_ML Daily_{len(daily_plus_bndx_cols)} (incl. BNDX)",
+            ml_df.loc[full_mask, daily_plus_bndx_cols],
+            "Subset where all features including HY OAS (3Y FRED cap) & UK 6M are populated",
+            winsor=False,
+        )
 
     excl_meta = {
         "Date",
@@ -1583,7 +1606,7 @@ def run_universe_sensitivities(ml_df: pd.DataFrame, daily_35_cols: list[str]) ->
 
 
 # =============================================================================
-# 8. SHEET TABLE BUILDERS (9 COMPREHENSIVE TABS)
+# 8. SHEET TABLE BUILDERS (10 COMPREHENSIVE TABS)
 # =============================================================================
 
 
@@ -1614,9 +1637,9 @@ def build_executive_summary(
     meta_items = [
         ("Agent Role", "Agent 3: Data Exploration (PCA, Rolling PCA, Factor Analysis, Hierarchical Clustering)", "Consumes Agent 2 ML_Ready_Dataset and publishes 10 formatted analytical & visual tabs", "Active"),
         ("Source Google Sheet ID (Agent 2)", source_id or "Local CSV", "Tab: ML_Ready_Dataset (strictly causal stationary features)", "Verified"),
-        ("Destination Google Sheet ID (Agent 3)", dest_id or "Local CSV", "Data Exploration - PCA, FA, Clustering (10 tabs incl. Visual_Dashboard, color scales & 10 charts)", "Published"),
+        ("Destination Google Sheet ID (Agent 3)", dest_id or "Local CSV", "Data Exploration - PCA, FA, Clustering (10 tabs incl. Visual_Dashboard, color scales & 11 charts)", "Published"),
         ("Primary Analytical Universe", f"{len(cols)} Daily-Traded Multi-Asset Series (daily_{len(cols)})", f"{sum(1 for c in cols if c.startswith('ret1d_'))} daily price/FX log-returns + {sum(1 for c in cols if c.startswith('chg1d_'))} daily sovereign/money-market yield diffs", "Clean"),
-        ("Excluded from Primary Rolling Panel", "7 Stepped/Monthly Rates + 2 Late-Inception Series", "Stepped policy rates (Fed/ECB/BOJ/HK/CN LPR/SG) are 0 on 95.5%-99.8% of days (degenerate in 252d rolling windows); BNDX/CN5Y-LPR analyzed in Sensitivity C", "Documented"),
+        ("Excluded from Primary Rolling Panel", "Stepped Policy Rates, Macro, Curve Extras & 5 Late/Gapped Series", "Stepped policy/monthly macro series are flat on most weekdays; BNDX, CN 5Y LPR, UK 6M (gapped), UK 30Y & HY OAS (3Y FRED cap) excluded from primary panel (see Sensitivities B & C)", "Documented"),
         ("Sample Window (is_core_ml_ready == 1)", f"{len(dates):,} trading weekdays ({dates.iloc[0]} to {dates.iloc[-1]})", "Zero missing values; ~18.7 years spanning GFC, Euro crisis, China 2015, COVID-19, 2022 inflation shock, and 2023-2026 regime", "Zero NaNs"),
         ("Standardization & Lookahead Control", "Correlation-matrix (unit-variance Z-scores)", "Rolling PCA is 100% strictly causal (trailing [t-W+1..t]); Full-sample PCA/FA/HC are structural exploratory benchmarks (fit inside folds for predictive ML)", "Audited"),
     ]
@@ -1636,12 +1659,14 @@ def build_executive_summary(
     )[:5]
     top3_hrp_str = "; ".join(f"{n} ({w:.2f}%)" for n, w in top3_hrp)
 
+    bart_p_val = fa_res["adequacy"]["bart_p"]
+    bart_p_str = "< 1e-300" if bart_p_val == 0 else f"{bart_p_val:.2e}"
     findings = [
         ("1. Full-Sample PCA — PC1 / Top-3 / Top-5 Variance", f"{pca_res['ar1']:.2f}% / {pca_res['ar3']:.2f}% / {pca_res['ar5']:.2f}%", f"PC1 ({pca_res['themes'][0]}) captures {pca_res['ar1']:.2f}%; Top 10 capture {pca_res['cum_var_pct'][9]:.2f}%; Effective Rank = {pca_res['eff_rank']:.2f} independent bets", "PCA"),
         ("1. Full-Sample PCA — Statistical Dimensionality", f"Parallel Analysis={pca_res['pa_k']} | Marchenko-Pastur={pca_res['mp_k']} | Kaiser={pca_res['kaiser_k']}", f"MP RMT upper noise bound lambda+ = {pca_res['mp_upper']:.4f}; {pca_res['pa_k']} non-random macro factors exceed 95th-pct Horn Parallel Analysis", "PCA"),
         ("2. Rolling PCA (252d) — Historical Absorption Ratio (AR5)", f"Mean={dyn_df['Absorption_Ratio_Top5'].mean():.2f}% | Min={dyn_df['Absorption_Ratio_Top5'].min():.2f}% | Max={dyn_df['Absorption_Ratio_Top5'].max():.2f}%", f"Peak systemic coupling: {peak0.get('Date','')} (AR5={peak0.get('AR5_252d',0):.2f}%, PC1={peak0.get('PC1_Var_252d',0):.2f}%)", "Rolling PCA"),
         ("2. Rolling PCA (252d) — Latest Market Regime", f"{latest_row['Date']}: {latest_row['Systemic_Regime']}", f"AR5={latest_row['Absorption_Ratio_Top5']:.2f}% (Z252={latest_row['AR5_Causal_Z252']:+.2f}), PC1={latest_row['PC1_Var_Pct']:.2f}%, EffRank={latest_row['Effective_Rank_Entropy']:.2f}, Fast63d AR5={latest_row['Fast63d_AR5']:.2f}%", "Rolling PCA"),
-        ("3. Factor Analysis — Sampling Adequacy", f"KMO = {fa_res['adequacy']['kmo_overall']:.4f} ({fa_res['adequacy']['kmo_rating']})", f"Bartlett Sphericity chi2 = {fa_res['adequacy']['bart_chi2']:,.1f} (df={fa_res['adequacy']['bart_df']}, p < 1e-300); dataset strongly suited for latent factor extraction", "Factor Analysis"),
+        ("3. Factor Analysis — Sampling Adequacy", f"KMO = {fa_res['adequacy']['kmo_overall']:.4f} ({fa_res['adequacy']['kmo_rating']})", f"Bartlett Sphericity chi2 = {fa_res['adequacy']['bart_chi2']:,.1f} (df={fa_res['adequacy']['bart_df']}, p={bart_p_str}); dataset strongly suited for latent factor extraction", "Factor Analysis"),
         ("3. Factor Analysis — MLFA Fit & Rotated Factors", f"m = {fa_res['m']} Factors | Var Explained = {fa_res['cum_var_pct'][-1]:.2f}% | RMSR = {fa_res['rmsr']:.4f}", f"TLI={fa_res['tli']:.4f}, CFI={fa_res['cfi']:.4f}, RMSEA={fa_res['rmsea']:.4f}, Converged={fa_res['converged']} ({fa_res['n_iter']} iters), Heywood bounds hit={fa_res['heywood_count']}", "Factor Analysis"),
         ("3. Factor Analysis — Identified Latent Themes", f"{fa_res['m']} Varimax + Promax Factors", " | ".join(f"F{k+1}: {fa_res['themes'][k]}" for k in range(fa_res["m"])), "Factor Analysis"),
         ("4. Hierarchical Clustering — Linkage Cophenetic Fidelity", f"Best={best_coph_m.capitalize()} ({hc_res['cophenetics'][best_coph_m]:.4f}) | Ward={hc_res['cophenetics']['ward']:.4f}", f"Complete={hc_res['cophenetics']['complete']:.4f}, Single={hc_res['cophenetics']['single']:.4f} on metric correlation distance d=sqrt(0.5*(1-rho))", "Clustering"),
@@ -1788,7 +1813,7 @@ def build_pca_overview_sheet(cols: list[str], pca_res: dict[str, Any]) -> list[l
         )
 
     rows.append([])
-    # SECTION 5: Asset Scaling Parameters for Downstream Factor Return Reconstruction (Agent 6)
+    # SECTION 5: Asset Scaling Parameters for Downstream Factor Return Reconstruction
     a_mean = pca_res.get("asset_mean", np.zeros(p))
     a_std = pca_res.get("asset_std", np.ones(p))
     rows.append(["SECTION 5: ASSET SCALING PARAMETERS FOR RETURN RECONSTRUCTION (R_hat = mu + sigma * (L1*PC1 + L2*PC2))"])
@@ -2238,11 +2263,11 @@ def build_visual_dashboard_sheet(
         w_idxs.append(len(dyn_df) - 1)
     w_dyn = dyn_df.iloc[w_idxs].reset_index(drop=True)
 
-    # Weekly-sampled cumulative standardized PC1..PC3 scores (smooth macro trend lines)
+    # Weekly-sampled cumulative standardized PC1..PC3 scores (demeaned zero-endpoint z-score bridges)
     sc_df = pca_res["scores_df"].reset_index(drop=True)
-    cum_pc1 = sc_df["PC1"].cumsum()
-    cum_pc2 = sc_df["PC2"].cumsum()
-    cum_pc3 = sc_df["PC3"].cumsum()
+    cum_pc1 = sc_df["PC1_CumLevel"] if "PC1_CumLevel" in sc_df.columns else sc_df["PC1"].cumsum()
+    cum_pc2 = sc_df["PC2_CumLevel"] if "PC2_CumLevel" in sc_df.columns else sc_df["PC2"].cumsum()
+    cum_pc3 = sc_df["PC3_CumLevel"] if "PC3_CumLevel" in sc_df.columns else sc_df["PC3"].cumsum()
     s_idxs = list(range(0, len(sc_df), 5))
     if s_idxs[-1] != len(sc_df) - 1:
         s_idxs.append(len(sc_df) - 1)
@@ -2277,7 +2302,7 @@ def build_visual_dashboard_sheet(
     )
 
     # Dendrogram Leaf Index Reference Key directly below Chart 9 (Rows 105.., Cols A..G)
-    grid[leaf_key_start][0] = f"SECTION: WARD DENDROGRAM LEAF INDEX REFERENCE KEY (X-AXIS POSITIONS 1 TO {len(cols)})"
+    grid[leaf_key_start][0] = f"SECTION 1: WARD DENDROGRAM LEAF INDEX REFERENCE KEY (X-AXIS POSITIONS 1 TO {len(cols)})"
     grid[leaf_key_start + 1][0:7] = [
         "Leaf_No",
         "Asset",
@@ -2328,12 +2353,18 @@ def build_visual_dashboard_sheet(
         ]
 
     # Helper Block 2: Weekly Cumulative Standardized PCA Scores (Cols AF..AI -> indices 31..34)
-    grid[0][31] = "CHART HELPER 2: CUMULATIVE PC SCORES"
+    def _short_theme_tok(t: str) -> str:
+        tok = re.sub(r"[^A-Za-z0-9]+", "", t.split("/")[0].strip().title())
+        return tok[:18] or "Factor"
+    t1_lbl = _short_theme_tok(pca_res["themes"][0]) if len(pca_res["themes"]) > 0 else "PC1"
+    t2_lbl = _short_theme_tok(pca_res["themes"][1]) if len(pca_res["themes"]) > 1 else "PC2"
+    t3_lbl = _short_theme_tok(pca_res["themes"][2]) if len(pca_res["themes"]) > 2 else "PC3"
+    grid[0][31] = "CHART HELPER 2: CUMULATIVE PC SCORES (DEMEANED Z-BRIDGE)"
     grid[1][31:35] = [
         "Date",
-        "Cum_PC1_GlobalRiskOn",
-        "Cum_PC2_USRates",
-        "Cum_PC3_AsiaChina",
+        f"Cum_PC1_{t1_lbl}",
+        f"Cum_PC2_{t2_lbl}",
+        f"Cum_PC3_{t3_lbl}",
     ]
     for k_i, orig_i in enumerate(s_idxs):
         r = 2 + k_i
@@ -2362,6 +2393,7 @@ def build_visual_dashboard_sheet(
         "n_dendro_rows": len(dendro_rows),
         "leaf_key_start": leaf_key_start,
         "cut_height": cut_h,
+        "pc_themes": list(pca_res["themes"][:3]),
     }
     return grid, dash_meta
 
@@ -2493,7 +2525,7 @@ def build_color_scale_specs(
             add_grad("Rolling_PCA_Dynamics", 1, n_rd, c, c + 1, 47.0, 62.0, "#63BE7B", "#E67C73", 55.0, "#FFFFFF")
         if "AR5_Causal_Z252" in hdr_rd:
             c = hdr_rd.index("AR5_Causal_Z252")
-            add_grad("Rolling_PCA_Dynamics", 1, n_rd, c, c + 1, -2.0, 2.5, "#63BE7B", "#E67C73", 0.0, "#FFFFFF")
+            add_grad("Rolling_PCA_Dynamics", 1, n_rd, c, c + 1, -3.5, 4.0, "#63BE7B", "#E67C73", 0.0, "#FFFFFF")
         if "Stock_Bond_PC1_Product" in hdr_rd:
             c = hdr_rd.index("Stock_Bond_PC1_Product")
             add_grad("Rolling_PCA_Dynamics", 1, n_rd, c, c + 1, -0.7, 0.7, "#6BAED6", "#E67C73", 0.0, "#FFFFFF")
@@ -2506,15 +2538,15 @@ def build_color_scale_specs(
         n_a = _count_table_rows(fa_rows, fs3 + 2)
         add_grad("Factor_Analysis_Results", fs3 + 2, fs3 + 2 + n_a, 2, 3, 0.55, 0.95, "#FCE4D6", "#63BE7B", 0.75, "#FFFFFF")
         add_grad("Factor_Analysis_Results", fs3 + 2, fs3 + 2 + n_a, 4, 5, 0.0, 1.0, "#FFFFFF", "#63BE7B")
-        add_grad("Factor_Analysis_Results", fs3 + 2, fs3 + 2 + n_a, 7, 7 + m, -0.85, 0.85, "#6BAED6", "#E67C73", 0.0, "#FFFFFF")
+        add_grad("Factor_Analysis_Results", fs3 + 2, fs3 + 2 + n_a, 7, 7 + m, -1.0, 1.0, "#6BAED6", "#E67C73", 0.0, "#FFFFFF")
     fs4 = _find_row_index(fa_rows, "SECTION 4:")
     if fs4 is not None:
         n_a = _count_table_rows(fa_rows, fs4 + 2)
-        add_grad("Factor_Analysis_Results", fs4 + 2, fs4 + 2 + n_a, 2, 2 + m, -0.85, 0.85, "#6BAED6", "#E67C73", 0.0, "#FFFFFF")
+        add_grad("Factor_Analysis_Results", fs4 + 2, fs4 + 2 + n_a, 2, 2 + m, -1.0, 1.0, "#6BAED6", "#E67C73", 0.0, "#FFFFFF")
     fs5 = _find_row_index(fa_rows, "SECTION 5:")
     if fs5 is not None:
         n_f = _count_table_rows(fa_rows, fs5 + 2)
-        add_grad("Factor_Analysis_Results", fs5 + 2, fs5 + 2 + n_f, 2, 2 + m, -0.6, 0.6, "#6BAED6", "#E67C73", 0.0, "#FFFFFF")
+        add_grad("Factor_Analysis_Results", fs5 + 2, fs5 + 2 + n_f, 2, 2 + m, -1.0, 1.0, "#6BAED6", "#E67C73", 0.0, "#FFFFFF")
 
     # 6. Hierarchical_Clustering: Benchmark Silhouette & Gap, Asset Silhouette/NN_Corr/HRP, Cluster Profiles
     hc_rows = tab_rows_map.get("Hierarchical_Clustering", [])
@@ -2556,16 +2588,19 @@ def build_chart_specs(
 
     # Dynamic row lookup for Factor Analysis Section 2 (F1..Fm variance summary)
     fa_rows = tab_rows_map.get("Factor_Analysis_Results", [])
-    fs2 = _find_row_index(fa_rows, "SECTION 2:") or 13
+    fs2_idx = _find_row_index(fa_rows, "SECTION 2:")
+    fs2 = fs2_idx if fs2_idx is not None else 13
     fa_hdr_row = fs2 + 1
     fa_end_row = fa_hdr_row + 1 + fa_res["m"]
 
-    # Dynamic row lookup for Hierarchical Clustering Section 1 (Ward k=2..12) and Section 2 (35 assets)
+    # Dynamic row lookup for Hierarchical Clustering Section 1 (Ward k=2..12) and Section 2 (assets)
     hc_rows = tab_rows_map.get("Hierarchical_Clustering", [])
-    hs1 = _find_row_index(hc_rows, "SECTION 1:") or 0
+    hs1_idx = _find_row_index(hc_rows, "SECTION 1:")
+    hs1 = hs1_idx if hs1_idx is not None else 0
     ward_hdr_row = hs1 + 1
     ward_end_row = ward_hdr_row + 1 + 11  # k=2..12 -> 11 Ward rows
-    hs2 = _find_row_index(hc_rows, "SECTION 2:") or 47
+    hs2_idx = _find_row_index(hc_rows, "SECTION 2:")
+    hs2 = hs2_idx if hs2_idx is not None else 47
     hc_asset_hdr_row = hs2 + 1
     hc_asset_end_row = hc_asset_hdr_row + 1 + _count_table_rows(hc_rows, hs2 + 2)
 
@@ -2676,7 +2711,7 @@ def build_chart_specs(
             "anchor_col": 10,
             "width": 660,
             "height": 380,
-            "title": "6. Cumulative Standardized Macro PCA Factor Trends (PC1–PC3, 2008–2026)",
+            "title": "6. Cumulative Demeaned Macro PCA Scores (Zero-Endpoint Z-Bridges, PC1–PC3)",
             "chart_type": "LINE",
             "x_title": "Date",
             "y_left_title": "Cumulative Standardized Score",
@@ -2738,7 +2773,7 @@ def build_chart_specs(
             "width": 660,
             "height": 400,
             "title": f"9. Ward Hierarchical Clustering Dendrogram (Optimal Leaf Order 1–{n_assets}; Cut k={hc_res['opt_k_ward']} at d={dash_meta['cut_height']:.2f})",
-            "chart_type": "LINE",
+            "chart_type": "SCATTER",
             "x_title": f"Optimal Leaf Order Index (1–{n_assets} — see Leaf Reference Key at Row 105 below)",
             "y_left_title": "Ward Merge Distance",
             "interpolate_nulls": False,
@@ -2769,6 +2804,10 @@ def build_chart_specs(
         }
     )
 
+    pc_th = dash_meta.get("pc_themes", ["PC1", "PC2", "PC3"])
+    t1 = pc_th[0] if len(pc_th) > 0 else "PC1"
+    t2 = pc_th[1] if len(pc_th) > 1 else "PC2"
+    t3 = pc_th[2] if len(pc_th) > 2 else "PC3"
     # Bonus contextual chart directly beside PCA_Scores_TimeSeries data (Cols P+)
     charts.append(
         {
@@ -2777,7 +2816,7 @@ def build_chart_specs(
             "anchor_col": 15,
             "width": 680,
             "height": 400,
-            "title": "Cumulative Standardized Macro PCA Scores (PC1 Risk-On, PC2 US Rates, PC3 Asia/China)",
+            "title": f"Cumulative Demeaned Macro PCA Z-Bridges (PC1: {t1}, PC2: {t2}, PC3: {t3})",
             "chart_type": "LINE",
             "x_title": "Date",
             "y_left_title": "Cumulative Standardized Score",
@@ -2805,9 +2844,8 @@ def save_clean_csv(df: pd.DataFrame, path: Path, decimals: int = 6) -> None:
             out[col] = out[col].replace([np.inf, -np.inf], np.nan).round(decimals)
     out.to_csv(path, index=False, na_rep="")
     txt = path.read_text(encoding="utf-8")
-    for bad_tok in [",inf,", ",-inf,", ",NaN,", ",nan,"]:
-        if bad_tok in txt:
-            raise ValueError(f"Found forbidden literal token {bad_tok} in {path}")
+    if re.search(r"(?:^|,)[+-]?(?:inf|infinity|nan)(?=,|\r?$)", txt, flags=re.IGNORECASE | re.MULTILINE):
+        raise ValueError(f"Found forbidden literal non-finite token in {path}")
 
 
 def save_rows_csv(rows: list[list[Any]], path: Path) -> None:
@@ -2855,7 +2893,7 @@ def _detect_section_rows(all_rows: list[list[str]]) -> tuple[list[int], list[int
         if idx == 0 or not r:
             continue
         first = str(r[0]).strip()
-        if first.startswith("SECTION "):
+        if first.startswith(("SECTION ", "SECTION:")):
             sec_rows.append(idx)
         elif first in SUBHEADER_TOKENS:
             sub_rows.append(idx)
@@ -2978,11 +3016,13 @@ def _make_chart_request(sheet_map: dict[str, dict[str, Any]], spec: dict[str, An
         }
         if spec["chart_type"] == "COMBO" and s.get("type"):
             s_obj["type"] = s["type"]
-        if spec["chart_type"] == "LINE" or s.get("type") == "LINE":
+        if spec["chart_type"] in ("LINE", "SCATTER") or s.get("type") == "LINE":
             s_obj["lineStyle"] = {
                 "width": int(s.get("line_width", 2)),
                 "type": "MEDIUM_DASHED" if s.get("dashed") else "SOLID",
             }
+        if spec["chart_type"] == "SCATTER":
+            s_obj["pointStyle"] = {"size": 0, "shape": "CIRCLE"}
         series_reqs.append(s_obj)
 
     basic_chart: dict[str, Any] = {
@@ -3119,7 +3159,17 @@ def _build_visual_batch_requests(
             )
     if "Correlation_and_Distance_Matrix" in sheet_map:
         corr_sid = sheet_map["Correlation_and_Distance_Matrix"]["sheet_id"]
-        # Compact 58px square-ish cells for the 35x35 correlation & distance heatmaps
+        corr_path = next((p for tn, p, _, _ in tab_specs if tn == "Correlation_and_Distance_Matrix"), None)
+        end_col = 42
+        hdr_rows = [1]
+        if corr_path and corr_path.exists():
+            with corr_path.open("r", encoding="utf-8", newline="") as f:
+                c_rows = list(csv.reader(f))
+            end_col = max((len(r) for r in c_rows), default=42)
+            _, sub_rows = _detect_section_rows(c_rows)
+            hdr_rows = [r for r in [1, *sub_rows] if r < len(c_rows)]
+            hdr_rows = sorted(set(hdr_rows))
+        # Compact 58px square-ish cells for the NxN correlation & distance heatmaps
         reqs.append(
             {
                 "updateDimensionProperties": {
@@ -3127,15 +3177,15 @@ def _build_visual_batch_requests(
                         "sheetId": corr_sid,
                         "dimension": "COLUMNS",
                         "startIndex": 2,
-                        "endIndex": 37,
+                        "endIndex": end_col,
                     },
                     "properties": {"pixelSize": 58},
                     "fields": "pixelSize",
                 }
             }
         )
-        # Wrap header text on the two 35x35 subheader rows so column labels remain legible
-        for hdr_r in (1, 39):
+        # Wrap header text on both NxN matrix subheader rows so column labels remain legible
+        for hdr_r in hdr_rows:
             reqs.append(
                 {
                     "repeatCell": {
@@ -3144,7 +3194,7 @@ def _build_visual_batch_requests(
                             "startRowIndex": hdr_r,
                             "endRowIndex": hdr_r + 1,
                             "startColumnIndex": 2,
-                            "endColumnIndex": 37,
+                            "endColumnIndex": end_col,
                         },
                         "cell": {"userEnteredFormat": {"wrapStrategy": "WRAP"}},
                         "fields": "userEnteredFormat.wrapStrategy",

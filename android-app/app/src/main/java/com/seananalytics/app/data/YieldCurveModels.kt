@@ -352,7 +352,7 @@ object YieldCurveCalculator {
 
     fun formatYield(value: Double?): String {
         if (value == null || !value.isFinite()) return "—"
-        return String.format("%.2f%%", value)
+        return String.format(java.util.Locale.US, "%.2f%%", value)
     }
 
     fun formatBps(bps: Double?): String {
@@ -362,6 +362,6 @@ object YieldCurveCalculator {
     }
 
     fun formatAxisPct(value: Double): String {
-        return if (abs(value) < 0.05) "0.0%" else String.format("%.1f%%", value)
+        return if (abs(value) < 0.05) "0.0%" else String.format(java.util.Locale.US, "%.1f%%", value)
     }
 }

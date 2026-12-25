@@ -133,9 +133,17 @@ fun YieldCurveChart(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val dateTag = remember(curves) {
+                    val distinctDates = curves.map { it.dateLabel }.filter { it.isNotBlank() }.distinct()
+                    when {
+                        distinctDates.isEmpty() -> ""
+                        distinctDates.size == 1 -> " (${distinctDates.first()})"
+                        else -> " (Multi-date)"
+                    }
+                }
                 Text(
                     text = if (inspectedMaturity != null) {
-                        "Tenor: ${activeMat.label} (${curves.firstOrNull()?.dateLabel.orEmpty()})"
+                        "Tenor: ${activeMat.label}$dateTag"
                     } else {
                         "Benchmark Tenor: ${activeMat.label}"
                     },
@@ -179,26 +187,28 @@ fun YieldCurveChart(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        val yAxisPaint = remember {
+        val yTextPx = with(androidx.compose.ui.platform.LocalDensity.current) { 9.5.sp.toPx() }
+        val xTextPx = with(androidx.compose.ui.platform.LocalDensity.current) { 9.sp.toPx() }
+        val yAxisPaint = remember(yTextPx) {
             Paint().apply {
                 color = android.graphics.Color.parseColor("#94A3B8")
-                textSize = 26f
+                textSize = yTextPx
                 isAntiAlias = true
                 textAlign = Paint.Align.RIGHT
             }
         }
-        val xAxisPaint = remember {
+        val xAxisPaint = remember(xTextPx) {
             Paint().apply {
                 color = android.graphics.Color.parseColor("#94A3B8")
-                textSize = 25f
+                textSize = xTextPx
                 isAntiAlias = true
                 textAlign = Paint.Align.CENTER
             }
         }
-        val xAxisHighlightPaint = remember {
+        val xAxisHighlightPaint = remember(yTextPx) {
             Paint().apply {
                 color = android.graphics.Color.parseColor("#38BDF8")
-                textSize = 26f
+                textSize = yTextPx
                 isFakeBoldText = true
                 isAntiAlias = true
                 textAlign = Paint.Align.CENTER

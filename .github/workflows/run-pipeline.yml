@@ -93,7 +93,7 @@ jobs:
             python pipeline.py --skip-fetch --skip-upload
           fi
 
-      - name: "Agent 3: Run PCA, Rolling PCA, Factor Analysis & Hierarchical Clustering (9 tabs)"
+      - name: "Agent 3: Run PCA, Rolling PCA, Factor Analysis & Hierarchical Clustering (10 tabs)"
         if: ${{ inputs.skip_exploration != true }}
         env:
           APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}

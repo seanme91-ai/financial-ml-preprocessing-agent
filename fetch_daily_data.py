@@ -251,20 +251,66 @@ DECIMALS_MAP: dict[str, int] = {
 }
 
 
-def http_get_bytes(url: str, timeout: int = 20) -> bytes:
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-        if str(resp.headers.get("Content-Encoding", "")).lower() == "gzip":
-            return gzip.decompress(raw)
-        return raw
+def http_get_bytes(url: str, timeout: int = 20, max_retries: int = 3) -> bytes:
+    last_exc: Exception | None = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                if str(resp.headers.get("Content-Encoding", "")).lower() == "gzip":
+                    return gzip.decompress(raw)
+                return raw
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == max_retries:
+                raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt == max_retries:
+                raise
+        time.sleep(1.5 * attempt)
+    raise RuntimeError(f"GET failed for {url}: {last_exc}")
 
 
 def http_get_text(url: str, timeout: int = 12) -> str:
     return http_get_bytes(url, timeout=timeout).decode("utf-8", errors="replace")
+
+
+# Conservative publication lag (calendar days after period-end) to avoid period-start lookahead during backfill
+FRED_PUB_LAG_DAYS: dict[str, int] = {
+    "US Exports (BOPTEXP, M USD)": 40,
+    "US Imports (BOPTIMP, M USD)": 40,
+    "US Trade Balance (BOPGSTB, M USD)": 40,
+    "US Fed Outlays (MTSO133FMS, M USD)": 15,
+    "US Fed Receipts (MTSR133FMS, M USD)": 15,
+    "US Fed Surplus/Deficit (MTSDS133FMS, M USD)": 15,
+    "US Nominal GDP (GDP, B USD)": 45,
+    "US Real GDP (GDPC1, B 2017 USD)": 45,
+    "US CPI (CPIAUCSL, Index)": 18,
+    "US PPI All Comm (PPIACO, Index)": 18,
+    "US 10Y TIPS Real Yield (DFII10, pct)": 1,
+    "US 10Y Real Rate (REAINTRATREARAT10Y, pct)": 20,
+    "US M2 Money Stock (M2SL, B USD)": 30,
+    "US Nonres CapEx (PNFI, B USD)": 45,
+    "US Federal Debt (% GDP, GFDEGDQ188S)": 60,
+    "US Unemployment Rate (UNRATE, pct)": 10,
+    "US HY Credit Spread (BAMLH0A0HYM2, pct)": 1,
+}
+
+
+def _period_end_for_fred(obs_dt: date, freq: str) -> date:
+    if freq == "M":
+        nxt = date(obs_dt.year + (1 if obs_dt.month == 12 else 0), 1 if obs_dt.month == 12 else obs_dt.month + 1, 1)
+        return nxt - timedelta(days=1)
+    if freq == "Q":
+        q_end_month = ((obs_dt.month - 1) // 3 + 1) * 3
+        nxt = date(obs_dt.year + (1 if q_end_month == 12 else 0), 1 if q_end_month == 12 else q_end_month + 1, 1)
+        return nxt - timedelta(days=1)
+    return obs_dt
 
 
 def safe_float(val: Any) -> float | None:
@@ -298,7 +344,20 @@ def fetch_yfinance_all(target_date: date) -> tuple[dict[str, float], dict[str, s
 
     start_str = (target_date - timedelta(days=14)).isoformat()
     end_str = (target_date + timedelta(days=1)).isoformat()  # yfinance end is exclusive
-    df = yf.download(tickers, start=start_str, end=end_str, interval="1d", progress=False, auto_adjust=False)
+    df = None
+    last_exc: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            df = yf.download(tickers, start=start_str, end=end_str, interval="1d", progress=False, auto_adjust=False)
+            if df is not None and not df.empty:
+                break
+        except Exception as exc:
+            last_exc = exc
+        if attempt < 3:
+            time.sleep(2.0 * attempt)
+    if df is None or df.empty:
+        print(f"  [WARN] yfinance batch download empty/failed: {last_exc}", flush=True)
+        return values, dates
     closes = df["Close"] if "Close" in df else df
     for col_name, ticker in all_map.items():
         try:
@@ -310,7 +369,8 @@ def fetch_yfinance_all(target_date: date) -> tuple[dict[str, float], dict[str, s
                 if val is not None:
                     values[col_name] = val
                     dates[col_name] = series.index[-1].strftime("%Y-%m-%d")
-        except Exception:
+        except Exception as exc:
+            print(f"  [WARN] yfinance {col_name} ({ticker}) skipped: {exc}", flush=True)
             continue
     return values, dates
 
@@ -318,6 +378,7 @@ def fetch_yfinance_all(target_date: date) -> tuple[dict[str, float], dict[str, s
 def fetch_us_treasury(target_date: date) -> dict[str, float]:
     """Official US Treasury daily yield curve CSV (3M, 6M, 1Y, 2Y, 5Y, 10Y, 30Y) on or before target_date."""
     out: dict[str, float] = {}
+    best_dt: dict[str, date] = {}
     for yr in (target_date.year, target_date.year - 1):
         url = (
             f"https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
@@ -344,10 +405,11 @@ def fetch_us_treasury(target_date: date) -> dict[str, float]:
                     ("US 30Y Yield (pct)", "30 Yr"),
                 ]:
                     v = safe_float(row.get(key))
-                    if v is not None:
+                    if v is not None and (col not in best_dt or row_dt > best_dt[col]):
+                        best_dt[col] = row_dt
                         out[col] = v
-                if out:
-                    return out
+            if out:
+                return out
         except Exception:
             continue
     return out
@@ -357,17 +419,22 @@ def fetch_nyfed_effr(target_date: date) -> tuple[dict[str, float], str]:
     """Official NY Fed Effective Federal Funds Rate & target range on or before target_date."""
     url = "https://markets.newyorkfed.org/api/rates/unsecured/effr/last/10.json"
     data = json.loads(http_get_text(url, timeout=10))
+    best_dt = ""
+    best_val: float | None = None
+    best_note = ""
+    tgt = target_date.isoformat()
     for rec in data.get("refRates", []):
-        eff_dt = str(rec.get("effectiveDate", "")).strip()
-        if eff_dt and eff_dt > target_date.isoformat():
+        eff_dt = str(rec.get("effectiveDate", "")).strip()[:10]
+        if not eff_dt or eff_dt > tgt:
             continue
         val = safe_float(rec.get("percentRate"))
-        lo = safe_float(rec.get("targetRateFrom"))
-        hi = safe_float(rec.get("targetRateTo"))
-        note = f"Fed target {lo:.2f}-{hi:.2f} pct" if (lo is not None and hi is not None) else ""
-        if val is not None:
-            return {"Fed Funds Rate (pct)": val}, note
-    return {}, ""
+        if val is not None and eff_dt >= best_dt:
+            best_dt = eff_dt
+            best_val = val
+            lo = safe_float(rec.get("targetRateFrom"))
+            hi = safe_float(rec.get("targetRateTo"))
+            best_note = f"Fed target {lo:.2f}-{hi:.2f} pct" if (lo is not None and hi is not None) else ""
+    return ({"Fed Funds Rate (pct)": best_val}, best_note) if best_val is not None else ({}, "")
 
 
 def fetch_ecb_dfr(target_date: date) -> dict[str, float]:
@@ -375,14 +442,18 @@ def fetch_ecb_dfr(target_date: date) -> dict[str, float]:
     url = "https://data-api.ecb.europa.eu/service/data/FM/D.U2.EUR.4F.KR.DFR.LEV?lastNObservations=10&format=csvdata"
     txt = http_get_text(url, timeout=12)
     rows = list(csv.DictReader(io.StringIO(txt)))
-    for row in reversed(rows):
-        tp = str(row.get("TIME_PERIOD", "")).strip()
-        if tp and tp > target_date.isoformat():
+    best_dt = ""
+    best_val: float | None = None
+    tgt = target_date.isoformat()
+    for row in rows:
+        tp = str(row.get("TIME_PERIOD", "")).strip()[:10]
+        if not tp or tp > tgt:
             continue
         v = safe_float(row.get("OBS_VALUE"))
-        if v is not None:
-            return {"ECB Deposit Rate (pct)": v}
-    return {}
+        if v is not None and tp >= best_dt:
+            best_dt = tp
+            best_val = v
+    return {"ECB Deposit Rate (pct)": best_val} if best_val is not None else {}
 
 
 def fetch_bis_boj(target_date: date) -> dict[str, float]:
@@ -390,46 +461,50 @@ def fetch_bis_boj(target_date: date) -> dict[str, float]:
     url = "https://stats.bis.org/api/v2/data/dataflow/BIS/WS_CBPOL/1.0/D.JP?lastNObservations=10&format=csv"
     txt = http_get_text(url, timeout=12)
     rows = list(csv.DictReader(io.StringIO(txt)))
-    for row in reversed(rows):
-        tp = str(row.get("TIME_PERIOD", "")).strip()
-        if tp and tp > target_date.isoformat():
+    best_dt = ""
+    best_val: float | None = None
+    tgt = target_date.isoformat()
+    for row in rows:
+        tp = str(row.get("TIME_PERIOD", "")).strip()[:10]
+        if not tp or tp > tgt:
             continue
         v = safe_float(row.get("OBS_VALUE"))
-        if v is not None:
-            return {"BOJ Policy Rate (pct)": v}
-    return {}
+        if v is not None and tp >= best_dt:
+            best_dt = tp
+            best_val = v
+    return {"BOJ Policy Rate (pct)": best_val} if best_val is not None else {}
 
 
 def fetch_hkma_rates(target_date: date) -> dict[str, float]:
     """Official HKMA Base Rate & 1-Month HIBOR Fixing on or before target_date."""
     out: dict[str, float] = {}
+    best_dt: dict[str, str] = {}
+    tgt = target_date.isoformat()
     url = (
         "https://api.hkma.gov.hk/public/market-data-and-statistics/"
         "daily-monetary-statistics/daily-figures-interbank-liquidity?pagesize=10"
     )
     data = json.loads(http_get_text(url, timeout=12))
     for rec in data.get("result", {}).get("records", []):
-        dt_str = str(rec.get("end_of_date", "")).strip()
-        if dt_str and dt_str > target_date.isoformat():
+        dt_str = str(rec.get("end_of_date", "")).strip()[:10]
+        if not dt_str or dt_str > tgt:
             continue
-        if "HK Base Rate (pct)" not in out:
-            v = safe_float(rec.get("disc_win_base_rate"))
-            if v is not None:
-                out["HK Base Rate (pct)"] = v
-        if "HK 1M HIBOR (pct)" not in out:
-            v = safe_float(rec.get("hibor_fixing_1m"))
-            if v is not None:
-                out["HK 1M HIBOR (pct)"] = v
-        if len(out) == 2:
-            break
+        for col, key in (("HK Base Rate (pct)", "disc_win_base_rate"), ("HK 1M HIBOR (pct)", "hibor_fixing_1m")):
+            v = safe_float(rec.get(key))
+            if v is not None and (col not in best_dt or dt_str > best_dt[col]):
+                best_dt[col] = dt_str
+                out[col] = v
     return out
 
 
-def fetch_china_lpr() -> dict[str, float]:
+def fetch_china_lpr(target_date: date | None = None) -> dict[str, float]:
     """Official CFETS / PBOC 1Y and 5Y Loan Prime Rates."""
     out: dict[str, float] = {}
     url = "https://www.chinamoney.com.cn/r/cms/www/chinamoney/data/currency/bk-lpr.json"
     data = json.loads(http_get_text(url, timeout=12))
+    show_dt = str(data.get("data", {}).get("showDateCN", "")).strip()[:10]
+    if target_date is not None and re.match(r"^\d{4}-\d{2}-\d{2}$", show_dt) and show_dt > target_date.isoformat():
+        return out
     for rec in data.get("records", []):
         term = str(rec.get("termCode", "")).upper()
         val = safe_float(rec.get("shibor"))
@@ -482,31 +557,32 @@ def fetch_china_10y(target_date: date) -> dict[str, float]:
     try:
         html = http_get_text(url, timeout=12)
         rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S)
+        cb_best: dict[str, str] = {}
+        tgt = target_date.isoformat()
         for r in rows:
             cells = [
                 re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", c)).strip()
                 for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)
             ]
             if len(cells) >= 10 and "Government Bond Yield Curve" in cells[0]:
-                row_dt = cells[1].strip()
-                if row_dt and row_dt > target_date.isoformat():
+                row_dt = cells[1].strip()[:10]
+                if not row_dt or row_dt > tgt:
                     continue
                 for col, idx_c in [
                     ("China 5Y Yield (pct)", 6),
                     ("China 10Y Yield (pct)", 8),
                     ("China 30Y Yield (pct)", 9),
                 ]:
-                    if col not in out:
-                        v = safe_float(cells[idx_c])
-                        if v is not None and 0.05 < v < 15.0:
-                            out[col] = v
-                if "China 10Y Yield (pct)" in out:
-                    break
+                    v = safe_float(cells[idx_c])
+                    if v is not None and 0.05 < v < 15.0 and (col not in cb_best or row_dt > cb_best[col]):
+                        cb_best[col] = row_dt
+                        out[col] = v
     except Exception:
         pass
 
-    # Final fallback: CNBC CN10Y quote
-    if "China 10Y Yield (pct)" not in out:
+    # Final fallback: CNBC CN10Y quote (only for latest live close, never historical --date backfills)
+    allow_live_fb = target_date >= last_completed_trading_day(datetime.now(SGT).date())
+    if allow_live_fb and "China 10Y Yield (pct)" not in out:
         try:
             cnbc_url = (
                 "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
@@ -528,6 +604,7 @@ def fetch_mas_sg_10y(target_date: date) -> dict[str, float]:
     html = http_get_text(url, timeout=12)
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S)
     out: dict[str, float] = {}
+    best_dt: dict[str, date] = {}
     for r in rows:
         cells = [
             re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", c)).strip()
@@ -553,7 +630,8 @@ def fetch_mas_sg_10y(target_date: date) -> dict[str, float]:
                 ("SG 20Y Yield (pct)", 12),
             ]:
                 v = safe_float(cells[idx_c])
-                if v is not None and 0.05 < v < 20.0:
+                if v is not None and 0.05 < v < 20.0 and (col not in best_dt or row_dt > best_dt[col]):
+                    best_dt[col] = row_dt
                     out[col] = v
     return out
 
@@ -692,8 +770,9 @@ def fetch_boe_uk_yield_curve(target_date: date) -> dict[str, float]:
     except Exception:
         pass
 
-    # Fallback: CNBC UK2Y/UK5Y/UK10Y/UK30Y quotes
-    if len(out) < 4:
+    # Fallback: CNBC UK2Y/UK5Y/UK10Y/UK30Y quotes (only for live latest close, not historical --date backfills)
+    allow_live_fb = target_date >= last_completed_trading_day(datetime.now(SGT).date())
+    if allow_live_fb and len(out) < 4:
         try:
             cnbc_url = (
                 "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
@@ -807,14 +886,18 @@ def fetch_mas_sora(target_date: date) -> dict[str, float]:
     if not txt.lstrip().startswith("{"):
         return {}
     data = json.loads(txt)
+    best_dt = ""
+    best_val: float | None = None
+    tgt = target_date.isoformat()
     for rec in data.get("result", {}).get("records", []):
-        dt_str = str(rec.get("end_of_day", "")).strip()
-        if dt_str and dt_str > target_date.isoformat():
+        dt_str = str(rec.get("end_of_day", "")).strip()[:10]
+        if not dt_str or dt_str > tgt:
             continue
         v = safe_float(rec.get("sora"))
-        if v is not None:
-            return {"SG SORA (pct)": v}
-    return {}
+        if v is not None and dt_str >= best_dt:
+            best_dt = dt_str
+            best_val = v
+    return {"SG SORA (pct)": best_val} if best_val is not None else {}
 
 
 def fetch_cnbc_us_yields_fallback() -> dict[str, float]:
@@ -929,7 +1012,13 @@ def fetch_fred_history(cols: list[str], target_dates: list[str]) -> dict[str, di
                         if idx >= 0:
                             col_hist[ds] = pts[idx][1]
                 else:
-                    idx = bisect.bisect_right(dates_only, dt_val) - 1
+                    # Shift period-start FRED observations forward by conservative publication lag
+                    lag_days = FRED_PUB_LAG_DAYS.get(col, 30)
+                    shifted_dates = [
+                        _period_end_for_fred(p[0], freq) + timedelta(days=lag_days)
+                        for p in pts
+                    ]
+                    idx = bisect.bisect_right(shifted_dates, dt_val) - 1
                     if idx >= 0:
                         col_hist[ds] = pts[idx][1]
             return col, col_hist, None
@@ -1191,27 +1280,22 @@ def fetch_yield_curve_history(cols: list[str], target_dates: list[str]) -> dict[
         except Exception as exc:
             print(f"    [WARN] SG data.gov.sg failed: {exc}", flush=True)
 
-        # Fetch latest daily MAS snapshot to cover the most recent month(s)
-        mas_latest: dict[str, float] = {}
-        try:
-            mas_latest = fetch_mas_sg_10y(max(d for _, d in parsed_targets))
-        except Exception:
-            pass
-
         for col, ym_map in sg_monthly.items():
             out_col: dict[str, float] = {}
             last_v: float | None = None
             sorted_yms = sorted(ym_map.keys())
+            # Apply +1 month publication lag so monthly SG average never leaks to the 1st day of the same month
             for ds, _ in parsed_targets:
-                ym = ds[:7]
-                if ym in ym_map:
-                    last_v = ym_map[ym]
+                dt_obj = date.fromisoformat(ds[:10])
+                prev_m_yr = dt_obj.year - (1 if dt_obj.month == 1 else 0)
+                prev_m = 12 if dt_obj.month == 1 else dt_obj.month - 1
+                ym_avail = f"{prev_m_yr:04d}-{prev_m:02d}"
+                if ym_avail in ym_map:
+                    last_v = ym_map[ym_avail]
                 elif last_v is None:
-                    prev_yms = [y for y in sorted_yms if y <= ym]
+                    prev_yms = [y for y in sorted_yms if y <= ym_avail]
                     if prev_yms:
                         last_v = ym_map[prev_yms[-1]]
-                elif col in mas_latest and sorted_yms and ym > sorted_yms[-1]:
-                    last_v = mas_latest[col]
                 if last_v is not None and ds in target_set:
                     out_col[ds] = last_v
             history[col] = out_col
@@ -1275,7 +1359,7 @@ def fetch_all_market_data(target_date: date) -> tuple[dict[str, float], list[str
         "BOC_CA_YC": lambda: fetch_boc_ca_yield_curve(target_date),
         "BIS_BOJ": lambda: fetch_bis_boj(target_date),
         "HKMA": lambda: fetch_hkma_rates(target_date),
-        "China_LPR": fetch_china_lpr,
+        "China_LPR": lambda: fetch_china_lpr(target_date),
         "China_YC": lambda: fetch_china_10y(target_date),
         "MAS_SG_YC": lambda: fetch_mas_sg_10y(target_date),
         "MAS_SORA": lambda: fetch_mas_sora(target_date),
@@ -1293,7 +1377,7 @@ def fetch_all_market_data(target_date: date) -> tuple[dict[str, float], list[str
             except Exception as exc:
                 warnings.append(f"{name}: {exc}")
 
-    # 3. Official US Macroeconomic & Real-Rate FRED series (14 series)
+    # 3. Official US Macroeconomic & Real-Rate FRED series (17 series)
     fred_vals, fred_warns = fetch_fred_all(target_date)
     values.update(fred_vals)
     warnings.extend(fred_warns)
@@ -1303,7 +1387,8 @@ def fetch_all_market_data(target_date: date) -> tuple[dict[str, float], list[str
         values["US 10Y Yield (pct)"] = yf_vals["_TNX"]
     if "US 30Y Yield (pct)" not in values and "_TYX" in yf_vals:
         values["US 30Y Yield (pct)"] = yf_vals["_TYX"]
-    if any(k not in values for k in ("US 2Y Yield (pct)", "US 10Y Yield (pct)", "US 30Y Yield (pct)")):
+    allow_live_fb = target_date >= last_completed_trading_day(datetime.now(SGT).date())
+    if allow_live_fb and any(k not in values for k in ("US 2Y Yield (pct)", "US 10Y Yield (pct)", "US 30Y Yield (pct)")):
         try:
             fb = fetch_cnbc_us_yields_fallback()
             for k, v in fb.items():
@@ -1343,6 +1428,11 @@ def call_apps_script(payload: dict[str, Any], timeout: int = 90, max_retries: in
             if not data.get("ok"):
                 raise RuntimeError(f"Apps Script error: {data.get('error', data)}")
             return data
+        except json.JSONDecodeError as exc:
+            last_exc = RuntimeError(
+                f"Apps Script returned non-JSON (check /exec deployment & access=Anyone): {raw_text[:200]}"
+            )
+            retryable = True
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:400]
             last_exc = RuntimeError(f"Apps Script HTTP {exc.code}: {err_body}")
@@ -1421,6 +1511,11 @@ def load_sheet_headers_and_tail(
         tail_data = json.loads(tail_out)
         raw_tail = tail_data.get("values", []) if isinstance(tail_data, dict) else tail_data
         rows = [r for r in raw_tail if r and str(r[0]).strip()]
+        if not rows:
+            all_out = run_gsheets_cmd(["readonly", "read", source_id, f"{sheet_name}!A2:ZZ{n_rows}", "--json"])
+            all_data = json.loads(all_out)
+            all_vals = all_data.get("values", []) if isinstance(all_data, dict) else all_data
+            rows = [r for r in all_vals if r and str(r[0]).strip()]
         return headers, rows[-5:]
 
     # Local CSV fallback for --dry-run without network credentials
@@ -1454,18 +1549,13 @@ def build_daily_row(
 
     carried: list[str] = []
     out_row: list[Any] = []
-    for col in headers:
+    notes_idx: int | None = None
+    for idx, col in enumerate(headers):
         if col == "Date":
             out_row.append(today_str)
         elif col == "Notes":
-            parts = ["Auto-updated via GitHub Actions"]
-            if fed_note:
-                parts.append(fed_note)
-            if carried:
-                parts.append(f"Carried forward: {' / '.join(carried)}")
-            # Keep Notes comma-free and percent-free for downstream CLI/CSV safety
-            clean_note = "; ".join(parts).replace(",", ";").replace("%", " pct")
-            out_row.append(clean_note)
+            notes_idx = idx
+            out_row.append("")
         elif col in fetched:
             out_row.append(format_value(col, fetched[col]))
         elif col in prev_vals:
@@ -1473,6 +1563,14 @@ def build_daily_row(
             out_row.append(format_value(col, prev_vals[col]))
         else:
             out_row.append("")
+    if notes_idx is not None:
+        parts = ["Auto-updated via GitHub Actions"]
+        if fed_note:
+            parts.append(fed_note)
+        if carried:
+            parts.append(f"Carried forward: {' / '.join(carried)}")
+        # Keep Notes comma-free and percent-free for downstream CLI/CSV safety
+        out_row[notes_idx] = "; ".join(parts).replace(",", ";").replace("%", " pct")
     return out_row, carried
 
 
@@ -1589,7 +1687,17 @@ def ensure_sheet_columns_backfilled(
 
     orig_headers = all_rows[0]
     data_rows = all_rows[1:]
-    valid_dates = [str(r[0]).strip() for r in data_rows if r and str(r[0]).strip()]
+    valid_dates = []
+    for r in data_rows:
+        if r and str(r[0]).strip():
+            ds = str(r[0]).strip()[:10]
+            try:
+                date.fromisoformat(ds)
+                valid_dates.append(ds)
+            except ValueError:
+                continue
+    if not valid_dates:
+        raise RuntimeError(f"No valid ISO dates found in column A of {sheet_name}; aborting migration.")
     min_dt = date.fromisoformat(min(valid_dates)) - timedelta(days=10)
     max_dt = date.fromisoformat(max(valid_dates)) + timedelta(days=2)
 
@@ -1603,8 +1711,14 @@ def ensure_sheet_columns_backfilled(
     if missing_fred:
         print(f"  [MIGRATE] Downloading full FRED macro history for {len(missing_fred)} US series...", flush=True)
         hist.update(fetch_fred_history(missing_fred, valid_dates))
+    empty_cols = [c for c in missing if len(hist.get(c, {})) == 0]
     for c in missing:
         print(f"    {c:42s}: {len(hist.get(c, {})):5d} historical obs", flush=True)
+    if empty_cols:
+        raise RuntimeError(
+            f"Aborting {sheet_name} migration to prevent wiping source sheet or locking in blank columns: "
+            f"0 historical obs fetched for {empty_cols}"
+        )
 
     # 2. Rebuild aligned rows with newly backfilled columns
     old_idx = {h: i for i, h in enumerate(orig_headers)}
@@ -1711,9 +1825,11 @@ def backfill_local_raw_csv(raw_csv: Path) -> None:
                 new_r.append(format_value(h, v) if v is not None else "")
         rebuilt.append(new_r)
 
-    with raw_csv.open("w", encoding="utf-8", newline="") as f:
+    tmp_csv = raw_csv.with_suffix(".csv.tmp")
+    with tmp_csv.open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerows(rebuilt)
+    tmp_csv.replace(raw_csv)
     print(f"[DONE] Updated {raw_csv} -> {len(rebuilt)-1} rows x {len(new_headers)} cols.")
 
 
@@ -1742,8 +1858,10 @@ def main() -> None:
 
     today_sgt = datetime.now(SGT).date()
     target_date = date.fromisoformat(args.date.strip()) if args.date.strip() else last_completed_trading_day(today_sgt)
+    if target_date.weekday() >= 5:
+        raise ValueError(f"--date {target_date.isoformat()} falls on a weekend; provide a Mon-Fri trading date.")
     target_str = target_date.isoformat()
-    backend = "local_csv" if (args.dry_run and resolve_backend(args.backend) == "local_csv") else resolve_backend(args.backend)
+    backend = resolve_backend(args.backend)
 
     print(f"[Agent 1] Settled previous-day close update for trading date {target_str} (today SGT: {today_sgt}) via backend={backend}")
     try:
@@ -1800,8 +1918,9 @@ def main() -> None:
         else:
             print(f"\n[DONE] Appended row {resp.get('last_row')} for {target_str} to Financial Data Updates!")
     elif backend == "gsheets":
-        csv_row = ",".join(str(v) for v in row)
-        run_gsheets_cmd(["mutate", "append", args.source_id, f"{args.sheet_name}!A1", csv_row])
+        buf = io.StringIO()
+        csv.writer(buf).writerow(row)
+        run_gsheets_cmd(["mutate", "append", args.source_id, f"{args.sheet_name}!A1", buf.getvalue().strip("\r\n")])
         print(f"\n[DONE] Appended row for {target_str} via gsheets CLI!")
     else:
         raise RuntimeError("No writable Google Sheets backend configured. Set APPS_SCRIPT_URL + APPS_SCRIPT_TOKEN.")

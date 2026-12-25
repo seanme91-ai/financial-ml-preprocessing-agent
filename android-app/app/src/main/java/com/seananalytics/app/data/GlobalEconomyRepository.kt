@@ -25,7 +25,12 @@ class GlobalEconomyRepository(private val context: Context) {
             runCatching {
                 val text = fetchUrl(REMOTE_GLOBAL_ECON_URL)
                 val parsed = parseDataset(text, sourceLabel = "Live GitHub")
-                cacheFile.writeText(text, Charsets.UTF_8)
+                val tmpFile = File(context.filesDir, "$CACHE_FILENAME.tmp")
+                tmpFile.writeText(text, Charsets.UTF_8)
+                if (!tmpFile.renameTo(cacheFile)) {
+                    cacheFile.writeText(text, Charsets.UTF_8)
+                    tmpFile.delete()
+                }
                 parsed
             }.onSuccess { return@withContext Result.success(it) }
 

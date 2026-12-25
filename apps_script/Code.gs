@@ -14,6 +14,37 @@
  */
 
 const API_TOKEN = "REPLACE_WITH_YOUR_SECRET_TOKEN";
+// Optional: list allowed spreadsheet IDs to restrict access (empty array allows any sheet accessible to deployer).
+const ALLOWED_SHEET_IDS = [];
+
+function checkSheetAllowed(sheetId) {
+  if (!sheetId) {
+    throw new Error("Missing spreadsheet ID.");
+  }
+  if (ALLOWED_SHEET_IDS.length > 0 && ALLOWED_SHEET_IDS.indexOf(String(sheetId)) === -1) {
+    throw new Error("Spreadsheet ID not permitted.");
+  }
+}
+
+function withScriptLock(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function normalizeDateCell(cell) {
+  const rawVal = cell.getValue();
+  if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+    return Utilities.formatDate(rawVal, "UTC", "yyyy-MM-dd");
+  }
+  const s = String(cell.getDisplayValue()).trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? m[0] : s;
+}
 
 function jsonResponse(obj) {
   return ContentService
@@ -43,30 +74,31 @@ function doPost(e) {
       return handleGetTail(req);
     }
     if (action === "append_row") {
-      return handleAppendRow(req);
+      return withScriptLock(() => handleAppendRow(req));
     }
     if (action === "prepare_tab") {
-      return handlePrepareTab(req);
+      return withScriptLock(() => handlePrepareTab(req));
     }
     if (action === "write_chunk") {
-      return handleWriteChunk(req);
+      return withScriptLock(() => handleWriteChunk(req));
     }
     if (action === "format_tab") {
-      return handleFormatTab(req);
+      return withScriptLock(() => handleFormatTab(req));
     }
     if (action === "apply_color_scales") {
-      return handleApplyColorScales(req);
+      return withScriptLock(() => handleApplyColorScales(req));
     }
     if (action === "rebuild_charts") {
-      return handleRebuildCharts(req);
+      return withScriptLock(() => handleRebuildCharts(req));
     }
     return jsonResponse({ ok: false, error: "Unknown action: " + action });
   } catch (err) {
-    return jsonResponse({ ok: false, error: String(err && err.stack ? err.stack : err) });
+    return jsonResponse({ ok: false, error: String(err && err.message ? err.message : err) });
   }
 }
 
 function handleGetTail(req) {
+  checkSheetAllowed(req.source_id);
   const ss = SpreadsheetApp.openById(req.source_id);
   const sheet = req.sheet_name ? ss.getSheetByName(req.sheet_name) : ss.getSheets()[0];
   if (!sheet) {
@@ -86,6 +118,7 @@ function handleGetTail(req) {
 }
 
 function handleAppendRow(req) {
+  checkSheetAllowed(req.source_id);
   const ss = SpreadsheetApp.openById(req.source_id);
   const sheet = req.sheet_name ? ss.getSheetByName(req.sheet_name) : ss.getSheets()[0];
   if (!sheet) {
@@ -95,24 +128,39 @@ function handleAppendRow(req) {
   if (!Array.isArray(row) || row.length === 0) {
     return jsonResponse({ ok: false, error: "Missing non-empty row array." });
   }
+  const lastCol = sheet.getLastColumn();
+  if (lastCol > 0 && row.length !== lastCol) {
+    return jsonResponse({
+      ok: false,
+      error: "Row length mismatch: got " + row.length + ", expected " + lastCol
+    });
+  }
   const lastRow = sheet.getLastRow();
-  if (req.date && lastRow >= 2) {
-    const existingDate = String(sheet.getRange(lastRow, 1).getDisplayValue()).trim();
-    if (existingDate === String(req.date).trim()) {
+  const reqDate = req.date ? String(req.date).trim().slice(0, 10) : "";
+  if (reqDate && lastRow >= 2) {
+    const existingDate = normalizeDateCell(sheet.getRange(lastRow, 1));
+    if (existingDate && /^\d{4}-\d{2}-\d{2}$/.test(existingDate) && existingDate >= reqDate) {
       return jsonResponse({
         ok: true,
         skipped: true,
-        reason: "Row for date " + existingDate + " already exists.",
+        reason: "Latest recorded date " + existingDate + " is already >= " + reqDate + ".",
         last_row: lastRow
       });
     }
   }
-  sheet.appendRow(row);
+  const safeRow = row.slice();
+  if (safeRow.length > 0 && /^\d{4}-\d{2}-\d{2}$/.test(String(safeRow[0]).trim())) {
+    safeRow[0] = "'" + String(safeRow[0]).trim();
+  }
+  sheet.appendRow(safeRow);
+  const newLastRow = sheet.getLastRow();
+  sheet.getRange(newLastRow, 1).setNumberFormat("@");
   SpreadsheetApp.flush();
-  return jsonResponse({ ok: true, appended: true, last_row: sheet.getLastRow() });
+  return jsonResponse({ ok: true, appended: true, last_row: newLastRow });
 }
 
 function handleFetch(req) {
+  checkSheetAllowed(req.source_id);
   const ss = SpreadsheetApp.openById(req.source_id);
   const sheet = req.sheet_name ? ss.getSheetByName(req.sheet_name) : ss.getSheets()[0];
   if (!sheet) {
@@ -144,6 +192,7 @@ function ensureSheetSize(sheet, reqRows, reqCols) {
 }
 
 function handlePrepareTab(req) {
+  checkSheetAllowed(req.dest_id);
   const ss = SpreadsheetApp.openById(req.dest_id);
   let sheet = ss.getSheetByName(req.tab_name);
   if (!sheet && req.rename_sheet1) {
@@ -163,6 +212,7 @@ function handlePrepareTab(req) {
 }
 
 function handleWriteChunk(req) {
+  checkSheetAllowed(req.dest_id);
   const ss = SpreadsheetApp.openById(req.dest_id);
   const sheet = ss.getSheetByName(req.tab_name);
   if (!sheet) {
@@ -172,21 +222,34 @@ function handleWriteChunk(req) {
   if (values.length > 0 && values[0].length > 0) {
     const startRow = Number(req.start_row || 1);
     const numRows = values.length;
-    const numCols = values[0].length;
+    let numCols = 0;
+    for (let r = 0; r < numRows; r++) {
+      if (Array.isArray(values[r]) && values[r].length > numCols) {
+        numCols = values[r].length;
+      }
+    }
+    const padded = values.map((r) => {
+      const arr = Array.isArray(r) ? r.slice() : [r];
+      while (arr.length < numCols) arr.push("");
+      return arr;
+    });
     ensureSheetSize(sheet, startRow + numRows - 1, numCols);
-    sheet.getRange(startRow, 1, numRows, numCols).setValues(values);
+    sheet.getRange(startRow, 1, numRows, numCols).setValues(padded);
   }
   SpreadsheetApp.flush();
   return jsonResponse({ ok: true, written: values.length });
 }
 
 function handleFormatTab(req) {
+  checkSheetAllowed(req.dest_id);
   const ss = SpreadsheetApp.openById(req.dest_id);
   const sheet = ss.getSheetByName(req.tab_name);
   if (!sheet) {
     return jsonResponse({ ok: false, error: "Destination tab not found: " + req.tab_name });
   }
-  const nCols = Math.max(1, Number(req.n_cols || sheet.getLastColumn() || 1));
+  const maxRows = sheet.getMaxRows();
+  const maxCols = sheet.getMaxColumns();
+  const nCols = Math.min(maxCols, Math.max(1, Number(req.n_cols || sheet.getLastColumn() || 1)));
   sheet
     .getRange(1, 1, 1, nCols)
     .setBackground("#1F4E78")
@@ -198,20 +261,26 @@ function handleFormatTab(req) {
 
   const sectionRows = req.section_rows || [];
   for (let i = 0; i < sectionRows.length; i++) {
-    sheet
-      .getRange(sectionRows[i], 1, 1, nCols)
-      .setBackground("#1F4E78")
-      .setFontColor("#FFFFFF")
-      .setFontWeight("bold");
+    const sr = Number(sectionRows[i]);
+    if (sr >= 1 && sr <= maxRows) {
+      sheet
+        .getRange(sr, 1, 1, nCols)
+        .setBackground("#1F4E78")
+        .setFontColor("#FFFFFF")
+        .setFontWeight("bold");
+    }
   }
 
   const subheaderRows = req.subheader_rows || [];
   for (let i = 0; i < subheaderRows.length; i++) {
-    sheet
-      .getRange(subheaderRows[i], 1, 1, nCols)
-      .setBackground("#D9E1F2")
-      .setFontColor("#000000")
-      .setFontWeight("bold");
+    const shr = Number(subheaderRows[i]);
+    if (shr >= 1 && shr <= maxRows) {
+      sheet
+        .getRange(shr, 1, 1, nCols)
+        .setBackground("#D9E1F2")
+        .setFontColor("#000000")
+        .setFontWeight("bold");
+    }
   }
 
   SpreadsheetApp.flush();
@@ -219,6 +288,7 @@ function handleFormatTab(req) {
 }
 
 function handleApplyColorScales(req) {
+  checkSheetAllowed(req.dest_id);
   const ss = SpreadsheetApp.openById(req.dest_id);
   const rules = req.rules || [];
   const byTab = {};
@@ -257,9 +327,11 @@ function handleApplyColorScales(req) {
 }
 
 function handleRebuildCharts(req) {
+  checkSheetAllowed(req.dest_id);
   const ss = SpreadsheetApp.openById(req.dest_id);
   const specs = req.charts || [];
   const cleared = {};
+  let chartsCreated = 0;
   for (let i = 0; i < specs.length; i++) {
     const sp = specs[i];
     const target = ss.getSheetByName(sp.target_tab);
@@ -278,9 +350,11 @@ function handleRebuildCharts(req) {
       COLUMN: Charts.ChartType.COLUMN,
       BAR: Charts.ChartType.BAR,
       COMBO: Charts.ChartType.COMBO,
-      AREA: Charts.ChartType.AREA
+      AREA: Charts.ChartType.AREA,
+      SCATTER: Charts.ChartType.SCATTER
     };
     const chartType = typeMap[sp.chart_type] || Charts.ChartType.LINE;
+    ensureSheetSize(target, sp.anchor_row + 1, sp.anchor_col + 1);
     let builder = target.newChart()
       .setChartType(chartType)
       .setPosition(sp.anchor_row + 1, sp.anchor_col + 1, 8, 6)
@@ -304,6 +378,7 @@ function handleRebuildCharts(req) {
       )
     );
     const seriesOpts = {};
+    let outIdx = 0;
     for (let s = 0; s < (sp.series || []).length; s++) {
       const ser = sp.series[s];
       const sSheet = ss.getSheetByName(ser.tab);
@@ -315,13 +390,19 @@ function handleRebuildCharts(req) {
       if (sp.chart_type === "COMBO" && ser.type) {
         opt.type = ser.type === "COLUMN" ? "bars" : "line";
       }
-      if (ser.line_width) opt.lineWidth = ser.line_width;
+      if (sp.chart_type === "SCATTER") {
+        opt.lineWidth = ser.line_width || 1.5;
+        opt.pointSize = 0;
+      } else if (ser.line_width) {
+        opt.lineWidth = ser.line_width;
+      }
       if (ser.dashed) opt.lineDashStyle = [6, 4];
-      seriesOpts[s] = opt;
+      seriesOpts[outIdx++] = opt;
     }
     builder = builder.setOption("series", seriesOpts);
     target.insertChart(builder.build());
+    chartsCreated++;
   }
   SpreadsheetApp.flush();
-  return jsonResponse({ ok: true, charts_created: specs.length });
+  return jsonResponse({ ok: true, charts_created: chartsCreated });
 }

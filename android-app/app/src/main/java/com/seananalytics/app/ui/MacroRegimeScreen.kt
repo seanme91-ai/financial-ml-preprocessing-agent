@@ -779,7 +779,7 @@ private fun MacroInputControlRow(
                         textVal = raw
                         raw.trim().toDoubleOrNull()?.let { parsed ->
                             if (parsed.isFinite()) {
-                                onChange(parsed.coerceIn(-25.0, 200.0))
+                                onChange(parsed.coerceIn(minVal.toDouble(), maxVal.toDouble()))
                             }
                         }
                     },
@@ -1246,12 +1246,27 @@ private fun BacktestBenchmarkCard(
 ) {
     val displayRows = remember(benchmarks) {
         benchmarks.filter { b ->
-            (b.suite.contains("Full Sample") && (b.model.contains("v4 (Macro+Commodity") || b.model.contains("v3 (Macro FiLM") || b.model.contains("v3 (Orthogonal"))) ||
-                (b.suite.contains("15 Commodities Only") && b.model.contains("v4")) ||
+            (b.suite.contains("Full Sample") && (
+                b.model.contains("v5 (7-In") ||
+                    b.model.contains("v4 (49-State") ||
+                    b.model.contains("v3 (13-State") ||
+                    b.model.contains("Linear Ablation") ||
+                    b.model.contains("Equilibrium Prior")
+                )) ||
+                (b.suite.contains("15 Commodities Only") && b.model.contains("v5")) ||
                 b.suite.contains("Independent Annual") ||
-                (b.suite.contains("Matched OOS") && (b.model.contains("v4 (Macro+Commodity") || b.model.contains("v3 (Orthogonal") || b.model.contains("Historical OLS"))) ||
-                (b.suite.contains("Strictly Causal Forward") && (b.model.contains("v4 49-State FiLM ONLY") || b.model.contains("v4 + Taylor") || b.model.contains("Env-State FiLM ONLY"))) ||
-                (b.suite.contains("15 Commodities Strictly Causal") && b.model.contains("v4"))
+                (b.suite.contains("Matched OOS") && (
+                    b.model.contains("v5 (7-In") ||
+                        b.model.contains("v4 (49-State") ||
+                        b.model.contains("Historical OLS")
+                    )) ||
+                (b.suite.contains("Strictly Causal Forward") && (
+                    b.model.contains("v5 86-State") ||
+                        b.model.contains("v5 + FinAccel") ||
+                        b.model.contains("v4 49-State") ||
+                        b.model.contains("v2 + Dampened")
+                    )) ||
+                (b.suite.contains("15 Commodities Strictly Causal") && b.model.contains("v5"))
         }
     }
 
@@ -1263,7 +1278,7 @@ private fun BacktestBenchmarkCard(
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "Blind Backtest: v4 vs. v3 vs. Historical OLS (34 Assets)",
+                text = "Blind Backtest: v5 vs. v4 vs. v3 vs. OLS (34 Assets)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
@@ -1291,15 +1306,21 @@ private fun BacktestBenchmarkCard(
                 val isOls = row.trainedParams > 0
                 val isCausal = row.suite.contains("Causal")
                 val shortLabel = when {
-                    row.suite.contains("Full Sample") && row.model.contains("v4") -> "EconMoE v4 (34 Assets, Full)"
-                    row.suite.contains("Full Sample") && row.model.contains("v3") -> "EconMoE v3 (Macro Only, Full)"
-                    row.suite.contains("15 Commodities Only") -> "15 Commodities Oracle (v4)"
-                    row.suite.contains("Independent Annual") -> "EconMoE v4 (19 Indep Yrs)"
-                    row.suite.contains("Matched OOS") && !isOls -> "EconMoE v4 (OOS 34 Assets)"
-                    isOls -> "Historical OLS (OOS, 340 Fit)"
-                    row.suite.contains("15 Commodities Strictly Causal") -> "Causal: 15 Commodities (v4)"
-                    row.model.contains("49-State") || row.model.contains("Env-State FiLM ONLY") -> "Causal: v4 49-State ONLY"
-                    else -> "Causal: v4 + Taylor-Curve Auto"
+                    row.suite.contains("Full Sample") && row.model.contains("v5 (7-In") -> "EconMoE v5 (86-State, Full)"
+                    row.suite.contains("Full Sample") && row.model.contains("v4 (49-State") -> "EconMoE v4 (49-State, Full)"
+                    row.suite.contains("Full Sample") && row.model.contains("v3 (13-State") -> "EconMoE v3 (13-State, Full)"
+                    row.suite.contains("Full Sample") && row.model.contains("Linear Ablation") -> "v5 Linear Ablation (No Gate)"
+                    row.suite.contains("Full Sample") && row.model.contains("Equilibrium Prior") -> "Equilibrium Prior Only"
+                    row.suite.contains("15 Commodities Only") -> "15 Commodities Oracle (v5)"
+                    row.suite.contains("Independent Annual") -> "EconMoE v5 (${row.nWindows} Indep Yrs)"
+                    row.suite.contains("Matched OOS") && row.model.contains("v5") -> "EconMoE v5 (OOS Oracle)"
+                    row.suite.contains("Matched OOS") && row.model.contains("v4") -> "EconMoE v4 (OOS Oracle)"
+                    isOls -> "Historical OLS (OOS, ${row.trainedParams} Fit)"
+                    row.suite.contains("15 Commodities Strictly Causal") -> "Causal: 15 Commodities (v5)"
+                    row.model.contains("v5 86-State") -> "Causal: v5 86-State ONLY"
+                    row.model.contains("v5 + FinAccel") -> "Causal: v5 + FinAccel Auto"
+                    row.model.contains("v4 49-State") -> "Causal: v4 49-State ONLY"
+                    else -> "Causal: v2 + Dampened Trail"
                 }
                 val accent = when {
                     isOls -> CoralDown
@@ -1385,6 +1406,7 @@ private fun BacktestBenchmarkCard(
 @Composable
 private fun AnnualRegimeAuditCard(rows: List<AnnualAuditRow>) {
     val recentFirst = remember(rows) { rows.reversed() }
+    val posCount = remember(rows) { rows.count { it.lsSpreadPct >= 0.0 } }
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -1394,13 +1416,13 @@ private fun AnnualRegimeAuditCard(rows: List<AnnualAuditRow>) {
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "19-Year Independent Annual Audit (v4)",
+                text = "${rows.size}-Year Independent Annual Audit (v5)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
             )
             Text(
-                text = "Non-overlapping Nov→Nov 1-year episodes (zero overlap autocorrelation). All 19/19 years posted positive TopQ−BotQ spreads.",
+                text = "Non-overlapping 1-year episodes (zero overlap autocorrelation). $posCount/${rows.size} years posted positive TopQ−BotQ spreads.",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary
             )
@@ -1542,7 +1564,7 @@ private fun regimeColor(name: String): Color = when {
     else -> ElectricBlue
 }
 
-private fun fmt0(v: Double): String = String.format(Locale.US, "%.0f", v)
-private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
-private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
-private fun fmtSigned(v: Double, dec: Int): String = String.format(Locale.US, "%+.${dec}f", v)
+private fun fmt0(v: Double): String = if (v.isFinite()) String.format(Locale.US, "%.0f", v) else "—"
+private fun fmt1(v: Double): String = if (v.isFinite()) String.format(Locale.US, "%.1f", v) else "—"
+private fun fmt2(v: Double): String = if (v.isFinite()) String.format(Locale.US, "%.2f", v) else "—"
+private fun fmtSigned(v: Double, dec: Int): String = if (v.isFinite()) String.format(Locale.US, "%+.${dec}f", v) else "—"

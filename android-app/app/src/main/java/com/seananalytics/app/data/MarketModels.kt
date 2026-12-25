@@ -201,7 +201,16 @@ object MarketSeriesCalculator {
             val plotVals: List<Double?> = when (priceMode) {
                 PriceMode.ORIGINAL -> windowOrig
                 PriceMode.STANDARDIZED -> {
-                    if (firstPositive == null) {
+                    if (spec.isRate) {
+                        // Rates/yields can be 0 or negative: plot percentage-point change vs window start (Δ pp)
+                        if (firstValid == null) {
+                            List(windowOrig.size) { null }
+                        } else {
+                            windowOrig.map { v ->
+                                if (v != null && v.isFinite()) v - firstValid else null
+                            }
+                        }
+                    } else if (firstPositive == null) {
                         List(windowOrig.size) { null }
                     } else {
                         windowOrig.map { v ->
@@ -246,32 +255,40 @@ object MarketSeriesCalculator {
     fun formatValue(value: Double?, spec: AssetSpec, priceMode: PriceMode): String {
         if (value == null || !value.isFinite()) return "—"
         if (priceMode == PriceMode.STANDARDIZED) {
-            return String.format("%.1f", value)
+            return if (spec.isRate) {
+                String.format(java.util.Locale.US, "%+.2fpp", value)
+            } else {
+                String.format(java.util.Locale.US, "%.1f", value)
+            }
         }
         val formatted = when {
-            spec.isRate -> String.format("%.2f%%", value)
-            spec.decimals >= 4 -> String.format("%.4f", value)
-            spec.decimals == 3 -> String.format("%.3f", value)
-            abs(value) >= 1000.0 -> String.format("%,.1f", value)
-            else -> String.format("%.2f", value)
+            spec.isRate -> String.format(java.util.Locale.US, "%.2f%%", value)
+            spec.decimals >= 4 -> String.format(java.util.Locale.US, "%.4f", value)
+            spec.decimals == 3 -> String.format(java.util.Locale.US, "%.3f", value)
+            abs(value) >= 1000.0 -> String.format(java.util.Locale.US, "%,.1f", value)
+            else -> String.format(java.util.Locale.US, "%.2f", value)
         }
         return formatted
     }
 
     fun formatAxisTick(value: Double, assetClass: AssetClass, priceMode: PriceMode): String {
         if (priceMode == PriceMode.STANDARDIZED) {
-            return String.format("%.0f", value)
+            return if (assetClass == AssetClass.INTEREST_RATES) {
+                String.format(java.util.Locale.US, "%+.1fpp", value)
+            } else {
+                String.format(java.util.Locale.US, "%.0f", value)
+            }
         }
         if (assetClass == AssetClass.INTEREST_RATES) {
-            return String.format("%.1f%%", value)
+            return String.format(java.util.Locale.US, "%.1f%%", value)
         }
         val a = abs(value)
         return when {
-            a >= 10000.0 -> String.format("%.1fk", value / 1000.0)
-            a >= 1000.0 -> String.format("%.2fk", value / 1000.0)
-            a >= 100.0 -> String.format("%.0f", value)
-            a >= 10.0 -> String.format("%.1f", value)
-            else -> String.format("%.2f", value)
+            a >= 10000.0 -> String.format(java.util.Locale.US, "%.1fk", value / 1000.0)
+            a >= 1000.0 -> String.format(java.util.Locale.US, "%.2fk", value / 1000.0)
+            a >= 100.0 -> String.format(java.util.Locale.US, "%.0f", value)
+            a >= 10.0 -> String.format(java.util.Locale.US, "%.1f", value)
+            else -> String.format(java.util.Locale.US, "%.2f", value)
         }
     }
 }

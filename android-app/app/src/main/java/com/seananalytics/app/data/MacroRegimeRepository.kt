@@ -25,7 +25,12 @@ class MacroRegimeRepository(private val context: Context) {
             runCatching {
                 val text = fetchUrl(REMOTE_MACRO_REGIME_URL)
                 val parsed = parseDataset(text, sourceLabel = "Live GitHub")
-                cacheFile.writeText(text, Charsets.UTF_8)
+                val tmpFile = File(context.filesDir, "$CACHE_FILENAME.tmp")
+                tmpFile.writeText(text, Charsets.UTF_8)
+                if (!tmpFile.renameTo(cacheFile)) {
+                    cacheFile.writeText(text, Charsets.UTF_8)
+                    tmpFile.delete()
+                }
                 parsed
             }.onSuccess { return@withContext Result.success(it) }
 
@@ -151,7 +156,7 @@ class MacroRegimeRepository(private val context: Context) {
         return MacroRegimeDataset(
             generatedAt = root.optString("generated_at", ""),
             latestDate = root.optString("latest_date", ""),
-            totalTheoryParams = netInfo.optInt("total_theory_parameters", 1866),
+            totalTheoryParams = netInfo.optInt("total_theory_parameters", 2334),
             trainedParams = netInfo.optInt("historically_trained_parameters", 0),
             consensusLabel = root.optString("consensus_label", "Dec 2026 FOMC SEP / SPF Consensus (2027 1Y)"),
             consensusInputs = consensusInputs,
