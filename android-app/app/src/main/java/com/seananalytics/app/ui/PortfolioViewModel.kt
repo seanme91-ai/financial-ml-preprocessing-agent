@@ -4,10 +4,11 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.seananalytics.app.data.CampaignStatus
 import com.seananalytics.app.data.ChartLineSeries
+import com.seananalytics.app.data.FillsSideFilter
+import com.seananalytics.app.data.HoldingPosition
 import com.seananalytics.app.data.HoldingsSortMode
-import com.seananalytics.app.data.HoldingsStatusFilter
+import com.seananalytics.app.data.HoldingsViewMode
 import com.seananalytics.app.data.LedgerCategoryFilter
 import com.seananalytics.app.data.OptionContractSummary
 import com.seananalytics.app.data.OptionsFilterMode
@@ -19,8 +20,9 @@ import com.seananalytics.app.data.PortfolioSnapshot
 import com.seananalytics.app.data.PortfolioSyncConfig
 import com.seananalytics.app.data.PortfolioSyncMode
 import com.seananalytics.app.data.PortfolioTransaction
+import com.seananalytics.app.data.TradeFillRecord
+import com.seananalytics.app.data.TradesSubView
 import com.seananalytics.app.data.TransactionCategory
-import com.seananalytics.app.data.UnderlyingSummary
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,47 +41,49 @@ data class PortfolioUiState(
     val showConnectDialog: Boolean = false,
     val activeSubTab: PortfolioSectionTab = PortfolioSectionTab.OVERVIEW,
     val displayCurrency: PortfolioDisplayCurrency = PortfolioDisplayCurrency.MYR,
-    val overviewChartMode: OverviewChartMode = OverviewChartMode.CAPITAL_FLOW,
+    val overviewChartMode: OverviewChartMode = OverviewChartMode.CUMULATIVE_PNL,
+    // Holdings filters
+    val holdingsViewMode: HoldingsViewMode = HoldingsViewMode.OPEN,
     val holdingsSearch: String = "",
     val holdingsCurrency: String = "All",
-    val holdingsStatus: HoldingsStatusFilter = HoldingsStatusFilter.ALL,
-    val holdingsSort: HoldingsSortMode = HoldingsSortMode.DEPLOYED_DESC,
-    val expandedUnderlyingKey: String? = null,
+    val holdingsSort: HoldingsSortMode = HoldingsSortMode.MARKET_VALUE_DESC,
+    val expandedHoldingKey: String? = null,
+    // Options filters
     val optionsFilter: OptionsFilterMode = OptionsFilterMode.ALL,
     val optionsVisibleCount: Int = 25,
-    val ledgerSearch: String = "",
-    val ledgerCurrency: String = "All",
+    // Trades (Fills + Cash Ledger) filters
+    val tradesSubView: TradesSubView = TradesSubView.FILLS,
+    val tradesSearch: String = "",
+    val tradesCurrency: String = "All",
+    val fillsSideFilter: FillsSideFilter = FillsSideFilter.ALL,
     val ledgerCategory: LedgerCategoryFilter = LedgerCategoryFilter.ALL,
-    val ledgerVisibleCount: Int = 50
+    val tradesVisibleCount: Int = 50
 ) {
     val availableCurrencies: List<String>
         get() = listOf("All") + (snapshot?.currencies?.map { it.currency } ?: emptyList())
 
-    val filteredUnderlyings: List<UnderlyingSummary>
+    val filteredHoldings: List<HoldingPosition>
         get() {
-            val list = snapshot?.underlyings ?: return emptyList()
+            val base = when (holdingsViewMode) {
+                HoldingsViewMode.OPEN -> snapshot?.openHoldings ?: emptyList()
+                HoldingsViewMode.ALL_CAMPAIGNS -> snapshot?.holdings ?: emptyList()
+            }
             val q = holdingsSearch.trim().lowercase(Locale.US)
-            val filtered = list.filter { u ->
-                val ccyOk = holdingsCurrency == "All" || u.currency == holdingsCurrency
-                val statusOk = when (holdingsStatus) {
-                    HoldingsStatusFilter.ALL -> true
-                    HoldingsStatusFilter.ACTIVE_OPTIONS -> u.status == CampaignStatus.ACTIVE_OPTIONS
-                    HoldingsStatusFilter.DEPLOYED -> u.status == CampaignStatus.DEPLOYED || u.status == CampaignStatus.ACTIVE_OPTIONS
-                    HoldingsStatusFilter.CLOSED -> u.status == CampaignStatus.CLOSED_OR_PROFIT || u.status == CampaignStatus.OPTIONS_ONLY
-                }
+            val filtered = base.filter { h ->
+                val ccyOk = holdingsCurrency == "All" || h.currency == holdingsCurrency
                 val qOk = q.isEmpty() ||
-                    u.underlying.lowercase(Locale.US).contains(q) ||
-                    u.displayName.lowercase(Locale.US).contains(q) ||
-                    u.strategyBucket.lowercase(Locale.US).contains(q)
-                ccyOk && statusOk && qOk
+                    h.underlying.lowercase(Locale.US).contains(q) ||
+                    h.displayName.lowercase(Locale.US).contains(q) ||
+                    h.strategyBucket.lowercase(Locale.US).contains(q)
+                ccyOk && qOk
             }
             return when (holdingsSort) {
-                HoldingsSortMode.DEPLOYED_DESC -> filtered.sortedByDescending { it.deployedCapitalMyr }
-                HoldingsSortMode.TURNOVER_DESC -> filtered.sortedByDescending { it.grossTurnoverMyr }
-                HoldingsSortMode.NET_CF_DESC -> filtered.sortedByDescending { it.netCashflowMyr }
-                HoldingsSortMode.NET_CF_ASC -> filtered.sortedBy { it.netCashflowMyr }
-                HoldingsSortMode.INCOME_DESC -> filtered.sortedByDescending { it.totalIncomeMyr }
-                HoldingsSortMode.FEES_DESC -> filtered.sortedBy { it.totalFeesMyr } // fees are negative
+                HoldingsSortMode.MARKET_VALUE_DESC -> filtered.sortedByDescending { it.marketValueMyr }
+                HoldingsSortMode.UNREALIZED_DESC -> filtered.sortedByDescending { it.unrealizedPnlMyr }
+                HoldingsSortMode.UNREALIZED_ASC -> filtered.sortedBy { it.unrealizedPnlMyr }
+                HoldingsSortMode.TOTAL_PNL_DESC -> filtered.sortedByDescending { it.totalPnlMyr }
+                HoldingsSortMode.TOTAL_PNL_ASC -> filtered.sortedBy { it.totalPnlMyr }
+                HoldingsSortMode.DAY_CHANGE_DESC -> filtered.sortedByDescending { it.dayChangePct }
                 HoldingsSortMode.RECENT_DESC -> filtered.sortedByDescending { it.lastDate }
             }
         }
@@ -98,12 +102,35 @@ data class PortfolioUiState(
             }
         }
 
+    val filteredFills: List<TradeFillRecord>
+        get() {
+            val list = snapshot?.fills ?: return emptyList()
+            val q = tradesSearch.trim().lowercase(Locale.US)
+            return list.filter { f ->
+                val ccyOk = tradesCurrency == "All" || f.currency == tradesCurrency
+                val sideOk = when (fillsSideFilter) {
+                    FillsSideFilter.ALL -> true
+                    FillsSideFilter.BUY -> f.isBuy && !f.isOption
+                    FillsSideFilter.SELL -> !f.isBuy && !f.isOption
+                    FillsSideFilter.WIN_EXITS -> (f.realizedPnlNative ?: 0.0) > 0.0
+                    FillsSideFilter.LOSS_EXITS -> f.realizedPnlNative != null && f.realizedPnlNative <= 0.0
+                    FillsSideFilter.OPTIONS -> f.isOption
+                }
+                val qOk = q.isEmpty() ||
+                    f.symbol.lowercase(Locale.US).contains(q) ||
+                    f.underlying.lowercase(Locale.US).contains(q) ||
+                    f.name.lowercase(Locale.US).contains(q) ||
+                    f.dateIso.contains(q)
+                ccyOk && sideOk && qOk
+            }
+        }
+
     val filteredLedger: List<PortfolioTransaction>
         get() {
             val list = snapshot?.transactions ?: return emptyList()
-            val q = ledgerSearch.trim().lowercase(Locale.US)
+            val q = tradesSearch.trim().lowercase(Locale.US)
             return list.filter { tx ->
-                val ccyOk = ledgerCurrency == "All" || tx.currency == ledgerCurrency
+                val ccyOk = tradesCurrency == "All" || tx.currency == tradesCurrency
                 val catOk = when (ledgerCategory) {
                     LedgerCategoryFilter.ALL -> true
                     LedgerCategoryFilter.TRADES -> tx.category == TransactionCategory.EQUITY_BUY ||
@@ -131,40 +158,47 @@ data class PortfolioUiState(
             }
         }
 
+    val cumulativePnlChartData: Pair<List<String>, List<ChartLineSeries>>
+        get() {
+            val snap = snapshot ?: return emptyList<String>() to emptyList()
+            val months = snap.monthlyMetrics
+            if (months.isEmpty()) return emptyList<String>() to emptyList()
+            val dates = months.map { "${it.yearMonth}-01" }
+            val aggCcy = if (displayCurrency == PortfolioDisplayCurrency.USD) PortfolioDisplayCurrency.USD else PortfolioDisplayCurrency.MYR
+
+            var cumEq = 0.0
+            var cumOptDiv = 0.0
+            val eqList = ArrayList<Double>(months.size)
+            val incList = ArrayList<Double>(months.size)
+            val totalList = ArrayList<Double>(months.size)
+
+            for (m in months) {
+                cumEq += m.realizedEquityMyr
+                cumOptDiv += m.optionsNetMyr + m.netDividendsMyr
+                eqList.add(snap.convertFromMyr(cumEq, aggCcy))
+                incList.add(snap.convertFromMyr(cumOptDiv, aggCcy))
+                totalList.add(snap.convertFromMyr(m.cumulativeTotalRealizedMyr, aggCcy))
+            }
+
+            return dates to listOf(
+                ChartLineSeries("total", "Net Realized", 2, totalList, totalList.lastOrNull(), true),
+                ChartLineSeries("eq", "Equity FIFO", 0, eqList, eqList.lastOrNull(), true),
+                ChartLineSeries("inc", "Opts + Divs", 1, incList, incList.lastOrNull(), true)
+            )
+        }
+
     val capitalFlowChartData: Pair<List<String>, List<ChartLineSeries>>
         get() {
             val snap = snapshot ?: return emptyList<String>() to emptyList()
             val months = snap.monthlyMetrics
             if (months.isEmpty()) return emptyList<String>() to emptyList()
             val dates = months.map { "${it.yearMonth}-01" }
-            val funded = months.map { snap.convertFromMyr(it.cumulativeNetFundedMyr, displayCurrency) }
-            val deployed = months.map { snap.convertFromMyr(it.estimatedDeployedMyr, displayCurrency) }
-            val cash = months.map { snap.convertFromMyr(it.endCashMyr, displayCurrency) }
+            val aggCcy = if (displayCurrency == PortfolioDisplayCurrency.USD) PortfolioDisplayCurrency.USD else PortfolioDisplayCurrency.MYR
+            val funded = months.map { snap.convertFromMyr(it.cumulativeNetFundedMyr, aggCcy) }
+            val cash = months.map { snap.convertFromMyr(it.endCashMyr, aggCcy) }
             return dates to listOf(
-                ChartLineSeries(
-                    id = "funded",
-                    label = "Net Funded",
-                    colorIndex = 0, // ElectricBlue
-                    values = funded,
-                    latestValue = funded.lastOrNull(),
-                    isVisible = true
-                ),
-                ChartLineSeries(
-                    id = "deployed",
-                    label = "Est. Deployed",
-                    colorIndex = 1, // Amber
-                    values = deployed,
-                    latestValue = deployed.lastOrNull(),
-                    isVisible = true
-                ),
-                ChartLineSeries(
-                    id = "cash",
-                    label = "Cash Reserve",
-                    colorIndex = 2, // Emerald
-                    values = cash,
-                    latestValue = cash.lastOrNull(),
-                    isVisible = true
-                )
+                ChartLineSeries("funded", "Net Funded", 0, funded, funded.lastOrNull(), true),
+                ChartLineSeries("cash", "Cash Reserve", 2, cash, cash.lastOrNull(), true)
             )
         }
 }
@@ -188,12 +222,17 @@ class PortfolioViewModel(application: Application) : AndroidViewModel(applicatio
                     isLoading = false,
                     config = cfg,
                     snapshot = cached,
-                    isDemoData = false
+                    isDemoData = false,
+                    tradesSubView = if (cached?.hasFillData == true) TradesSubView.FILLS else TradesSubView.CASH_LEDGER
                 )
             }
-            // Auto-refresh silently in the background when a remote source is already configured
             if (cfg.isConfigured && cfg.mode != PortfolioSyncMode.LOCAL_CSV) {
                 syncNow(silentIfCached = cached != null)
+            } else if (cached != null && cached.hasFillData) {
+                // Silently refresh live Yahoo quotes for local CSV users too
+                runCatching { repository.refreshLiveQuotesOnCachedData() }.getOrNull()?.let { updated ->
+                    _uiState.update { it.copy(snapshot = updated) }
+                }
             }
         }
     }
@@ -215,19 +254,19 @@ class PortfolioViewModel(application: Application) : AndroidViewModel(applicatio
             repository.syncFromConfiguredSource(configOverride)
                 .onSuccess { snap ->
                     val refreshedCfg = repository.loadConfig()
-                    val dupNote = if (snap.duplicatesRemoved > 0) {
-                        " (${snap.duplicatesRemoved} overlap duplicates skipped)"
-                    } else ""
+                    val fillsNote = if (snap.hasFillData) " + ${snap.fillsCount} fills" else ""
+                    val quotesNote = if (snap.quotesLiveCount > 0) " • ${snap.quotesLiveCount}/${snap.quotesTotalOpenCount} live quotes" else ""
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             isSyncing = false,
                             errorMessage = null,
-                            statusBanner = "Synced ${snap.deduplicatedRowCount} rows$dupNote",
+                            statusBanner = "Synced ${snap.deduplicatedTxCount} tx$fillsNote$quotesNote",
                             config = refreshedCfg,
                             snapshot = snap,
                             isDemoData = false,
-                            showConnectDialog = false
+                            showConnectDialog = false,
+                            tradesSubView = if (snap.hasFillData) TradesSubView.FILLS else TradesSubView.CASH_LEDGER
                         )
                     }
                 }
@@ -241,9 +280,7 @@ class PortfolioViewModel(application: Application) : AndroidViewModel(applicatio
                             config = refreshedCfg,
                             errorMessage = if (silentIfCached && state.snapshot != null) {
                                 "Offline cache shown (sync failed: $msg)"
-                            } else {
-                                msg
-                            }
+                            } else msg
                         )
                     }
                 }
@@ -256,16 +293,18 @@ class PortfolioViewModel(application: Application) : AndroidViewModel(applicatio
             repository.importLocalCsvUri(uri, displayName)
                 .onSuccess { snap ->
                     val refreshedCfg = repository.loadConfig()
+                    val fillsNote = if (snap.hasFillData) " + ${snap.fillsCount} fills" else ""
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             isSyncing = false,
                             errorMessage = null,
-                            statusBanner = "Imported ${snap.deduplicatedRowCount} transactions",
+                            statusBanner = "Imported ${snap.deduplicatedTxCount} tx$fillsNote",
                             config = refreshedCfg,
                             snapshot = snap,
                             isDemoData = false,
-                            showConnectDialog = false
+                            showConnectDialog = false,
+                            tradesSubView = if (snap.hasFillData) TradesSubView.FILLS else TradesSubView.CASH_LEDGER
                         )
                     }
                 }
@@ -291,7 +330,8 @@ class PortfolioViewModel(application: Application) : AndroidViewModel(applicatio
                     snapshot = demo,
                     isDemoData = true,
                     statusBanner = null,
-                    errorMessage = null
+                    errorMessage = null,
+                    tradesSubView = TradesSubView.FILLS
                 )
             }
         }
@@ -315,22 +355,13 @@ class PortfolioViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun openConnectDialog(preferredMode: PortfolioSyncMode? = null) {
         _uiState.update { state ->
-            val updatedCfg = if (preferredMode != null) {
-                state.config.copy(mode = preferredMode)
-            } else {
-                state.config
-            }
+            val updatedCfg = if (preferredMode != null) state.config.copy(mode = preferredMode) else state.config
             state.copy(showConnectDialog = true, config = updatedCfg, errorMessage = null)
         }
     }
 
-    fun dismissConnectDialog() {
-        _uiState.update { it.copy(showConnectDialog = false) }
-    }
-
-    fun selectSubTab(tab: PortfolioSectionTab) {
-        _uiState.update { it.copy(activeSubTab = tab) }
-    }
+    fun dismissConnectDialog() = _uiState.update { it.copy(showConnectDialog = false) }
+    fun selectSubTab(tab: PortfolioSectionTab) = _uiState.update { it.copy(activeSubTab = tab) }
 
     fun cycleDisplayCurrency() {
         _uiState.update { state ->
@@ -343,57 +374,32 @@ class PortfolioViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun selectDisplayCurrency(currency: PortfolioDisplayCurrency) {
-        _uiState.update { it.copy(displayCurrency = currency) }
+    fun selectDisplayCurrency(currency: PortfolioDisplayCurrency) = _uiState.update { it.copy(displayCurrency = currency) }
+    fun selectOverviewChartMode(mode: OverviewChartMode) = _uiState.update { it.copy(overviewChartMode = mode) }
+
+    fun selectHoldingsViewMode(mode: HoldingsViewMode) = _uiState.update { state ->
+        val nextSort = if (mode == HoldingsViewMode.ALL_CAMPAIGNS && state.holdingsSort == HoldingsSortMode.MARKET_VALUE_DESC) {
+            HoldingsSortMode.TOTAL_PNL_DESC
+        } else if (mode == HoldingsViewMode.OPEN && state.holdingsSort == HoldingsSortMode.TOTAL_PNL_DESC) {
+            HoldingsSortMode.MARKET_VALUE_DESC
+        } else state.holdingsSort
+        state.copy(holdingsViewMode = mode, holdingsSort = nextSort)
     }
 
-    fun selectOverviewChartMode(mode: OverviewChartMode) {
-        _uiState.update { it.copy(overviewChartMode = mode) }
+    fun updateHoldingsSearch(q: String) = _uiState.update { it.copy(holdingsSearch = q) }
+    fun selectHoldingsCurrency(ccy: String) = _uiState.update { it.copy(holdingsCurrency = ccy) }
+    fun selectHoldingsSort(sort: HoldingsSortMode) = _uiState.update { it.copy(holdingsSort = sort) }
+    fun toggleHoldingExpanded(key: String) = _uiState.update { s ->
+        s.copy(expandedHoldingKey = if (s.expandedHoldingKey == key) null else key)
     }
 
-    fun updateHoldingsSearch(query: String) {
-        _uiState.update { it.copy(holdingsSearch = query) }
-    }
+    fun selectOptionsFilter(filter: OptionsFilterMode) = _uiState.update { it.copy(optionsFilter = filter, optionsVisibleCount = 25) }
+    fun showMoreOptions() = _uiState.update { it.copy(optionsVisibleCount = it.optionsVisibleCount + 30) }
 
-    fun selectHoldingsCurrency(ccy: String) {
-        _uiState.update { it.copy(holdingsCurrency = ccy) }
-    }
-
-    fun selectHoldingsStatus(status: HoldingsStatusFilter) {
-        _uiState.update { it.copy(holdingsStatus = status) }
-    }
-
-    fun selectHoldingsSort(sort: HoldingsSortMode) {
-        _uiState.update { it.copy(holdingsSort = sort) }
-    }
-
-    fun toggleUnderlyingExpanded(key: String) {
-        _uiState.update { state ->
-            state.copy(expandedUnderlyingKey = if (state.expandedUnderlyingKey == key) null else key)
-        }
-    }
-
-    fun selectOptionsFilter(filter: OptionsFilterMode) {
-        _uiState.update { it.copy(optionsFilter = filter, optionsVisibleCount = 25) }
-    }
-
-    fun showMoreOptions() {
-        _uiState.update { it.copy(optionsVisibleCount = it.optionsVisibleCount + 30) }
-    }
-
-    fun updateLedgerSearch(query: String) {
-        _uiState.update { it.copy(ledgerSearch = query, ledgerVisibleCount = 50) }
-    }
-
-    fun selectLedgerCurrency(ccy: String) {
-        _uiState.update { it.copy(ledgerCurrency = ccy, ledgerVisibleCount = 50) }
-    }
-
-    fun selectLedgerCategory(category: LedgerCategoryFilter) {
-        _uiState.update { it.copy(ledgerCategory = category, ledgerVisibleCount = 50) }
-    }
-
-    fun showMoreLedger() {
-        _uiState.update { it.copy(ledgerVisibleCount = it.ledgerVisibleCount + 50) }
-    }
+    fun selectTradesSubView(view: TradesSubView) = _uiState.update { it.copy(tradesSubView = view, tradesVisibleCount = 50) }
+    fun updateTradesSearch(q: String) = _uiState.update { it.copy(tradesSearch = q, tradesVisibleCount = 50) }
+    fun selectTradesCurrency(ccy: String) = _uiState.update { it.copy(tradesCurrency = ccy, tradesVisibleCount = 50) }
+    fun selectFillsSideFilter(f: FillsSideFilter) = _uiState.update { it.copy(fillsSideFilter = f, tradesVisibleCount = 50) }
+    fun selectLedgerCategory(c: LedgerCategoryFilter) = _uiState.update { it.copy(ledgerCategory = c, tradesVisibleCount = 50) }
+    fun showMoreTrades() = _uiState.update { it.copy(tradesVisibleCount = it.tradesVisibleCount + 50) }
 }

@@ -14,7 +14,7 @@ enum class PortfolioSectionTab(val label: String) {
     HOLDINGS("Holdings"),
     OPTIONS("Options"),
     INSIGHTS("Insights"),
-    LEDGER("Ledger")
+    TRADES("Trades")
 }
 
 enum class PortfolioSyncMode(val key: String, val label: String) {
@@ -29,26 +29,25 @@ enum class PortfolioSyncMode(val key: String, val label: String) {
 }
 
 enum class OverviewChartMode(val label: String) {
+    CUMULATIVE_PNL("Cum. P&L"),
     CAPITAL_FLOW("Capital Flow"),
     INCOME_VS_FEES("Income vs Drag"),
     OPTIONS_MONTHLY("Options P&L"),
     TRADE_CADENCE("Trade Count")
 }
 
-enum class HoldingsStatusFilter(val label: String) {
-    ALL("All"),
-    ACTIVE_OPTIONS("Active Opt"),
-    DEPLOYED("Deployed"),
-    CLOSED("Closed/Net+")
+enum class HoldingsViewMode(val label: String) {
+    OPEN("Open Positions"),
+    ALL_CAMPAIGNS("All & Closed")
 }
 
 enum class HoldingsSortMode(val label: String) {
-    DEPLOYED_DESC("Deployed"),
-    TURNOVER_DESC("Turnover"),
-    NET_CF_DESC("Best Net CF"),
-    NET_CF_ASC("Most Outflow"),
-    INCOME_DESC("Top Income"),
-    FEES_DESC("Most Fees"),
+    MARKET_VALUE_DESC("Market Value"),
+    UNREALIZED_DESC("Best Unrl"),
+    UNREALIZED_ASC("Worst Unrl"),
+    TOTAL_PNL_DESC("Best Total P&L"),
+    TOTAL_PNL_ASC("Worst Total P&L"),
+    DAY_CHANGE_DESC("Top 1D"),
     RECENT_DESC("Most Recent")
 }
 
@@ -62,6 +61,11 @@ enum class OptionsFilterMode(val label: String) {
     ASSIGNED("Assigned")
 }
 
+enum class TradesSubView(val label: String) {
+    FILLS("Trade Fills"),
+    CASH_LEDGER("Cash Ledger")
+}
+
 enum class LedgerCategoryFilter(val label: String) {
     ALL("All"),
     TRADES("Trades"),
@@ -69,6 +73,15 @@ enum class LedgerCategoryFilter(val label: String) {
     DIVIDENDS("Income"),
     CASHFLOW("Deposits/FX"),
     FEES("Fees/Tax")
+}
+
+enum class FillsSideFilter(val label: String) {
+    ALL("All"),
+    BUY("Buys"),
+    SELL("Sells"),
+    WIN_EXITS("Win Exits"),
+    LOSS_EXITS("Loss Exits"),
+    OPTIONS("Options")
 }
 
 enum class TransactionCategory {
@@ -90,14 +103,6 @@ enum class TransactionCategory {
     OTHER_INCOME
 }
 
-enum class CampaignStatus(val label: String) {
-    ACTIVE_OPTIONS("Active Opt"),
-    DEPLOYED("Deployed"),
-    CLOSED_OR_PROFIT("Closed / Net+"),
-    MONEY_MARKET("Cash Fund"),
-    OPTIONS_ONLY("Options Only")
-}
-
 enum class InsightSeverity(val label: String) {
     POSITIVE("EDGE"),
     WATCH("WATCH"),
@@ -111,7 +116,9 @@ data class PortfolioSyncConfig(
     val appsScriptToken: String = "",
     val spreadsheetInput: String = "",
     val sheetName: String = "",
+    val fillsSheetName: String = "Sheet1",
     val directCsvUrl: String = "",
+    val directFillsCsvUrl: String = "",
     val lastSyncedAt: String = "",
     val lastSyncSource: String = ""
 ) {
@@ -126,6 +133,17 @@ data class PortfolioSyncConfig(
         }
 }
 
+data class LiveQuote(
+    val yahooTicker: String,
+    val price: Double,
+    val previousClose: Double?,
+    val currency: String,
+    val fetchedAt: String
+) {
+    val dayChangeAbs: Double get() = if (previousClose != null && previousClose > 0.0) price - previousClose else 0.0
+    val dayChangePct: Double get() = if (previousClose != null && previousClose > 0.0) ((price - previousClose) / previousClose) * 100.0 else 0.0
+}
+
 data class ParsedOptionInfo(
     val rawSymbol: String,
     val underlying: String,
@@ -134,7 +152,6 @@ data class ParsedOptionInfo(
     val strike: Double
 ) {
     val typeCode: String get() = if (isCall) "C" else "P"
-    val typeLabel: String get() = if (isCall) "CALL" else "PUT"
     val contractNotional: Double get() = strike * 100.0
 }
 
@@ -169,17 +186,49 @@ data class PortfolioTransaction(
             category == TransactionCategory.INTEREST_EXPENSE
 }
 
+data class TradeFillRecord(
+    val id: Int,
+    val symbol: String,
+    val underlying: String,
+    val name: String,
+    val side: String,
+    val isBuy: Boolean,
+    val isShortSell: Boolean,
+    val isOption: Boolean,
+    val isExpirationZero: Boolean,
+    val quantity: Double,
+    val price: Double,
+    val amount: Double,
+    val fillTimeRaw: String,
+    val timestamp: LocalDateTime,
+    val dateIso: String,
+    val yearMonth: String,
+    val market: String,
+    val currency: String,
+    val optionInfo: ParsedOptionInfo?,
+    // Populated by FIFO matcher on non-option Sell fills:
+    val realizedPnlNative: Double? = null,
+    val realizedReturnPct: Double? = null,
+    val holdingDays: Double? = null
+)
+
 data class CurrencyAccountSummary(
     val currency: String,
+    val marketLabel: String,
     val fxToMyr: Double,
     val cashBalance: Double,
     val cashBalanceMyr: Double,
+    val holdingsMarketValueNative: Double,
+    val holdingsMarketValueMyr: Double,
+    val holdingsCostBasisNative: Double,
+    val unrealizedPnlNative: Double,
+    val unrealizedPnlMyr: Double,
+    val realizedPnlNative: Double,
+    val realizedPnlMyr: Double,
+    val openPositionCount: Int,
     val deposits: Double,
     val withdrawals: Double,
     val fxNetInflow: Double,
-    val internalTransfers: Double,
-    val equityBuys: Double,
-    val equitySells: Double,
     val optionsNet: Double,
     val grossDividends: Double,
     val withholdingTax: Double,
@@ -188,53 +237,61 @@ data class CurrencyAccountSummary(
     val interestExpense: Double,
     val grossTurnover: Double,
     val tradeCount: Int,
-    val transactionCount: Int,
     val effectiveFeeBps: Double
 ) {
     val netDividends: Double get() = grossDividends + withholdingTax
-    val totalFriction: Double get() = executionFees + accountFees + interestExpense + withholdingTax
-    val netCapitalDeployedNative: Double get() = (-(equityBuys + equitySells)).coerceAtLeast(0.0)
-    val netCapitalDeployedMyr: Double get() = netCapitalDeployedNative * fxToMyr
+    val totalValueMyr: Double get() = cashBalanceMyr + holdingsMarketValueMyr
 }
 
-data class UnderlyingSummary(
+data class HoldingPosition(
     val key: String,
     val currency: String,
+    val market: String,
     val underlying: String,
+    val yahooTicker: String,
     val displayName: String,
     val strategyBucket: String,
-    val status: CampaignStatus,
     val fxToMyr: Double,
+    val isOpen: Boolean,
+    val quantity: Double,
+    val avgCostNative: Double,
+    val costBasisNative: Double,
+    val currentPriceNative: Double,
+    val isLiveQuote: Boolean,
+    val dayChangePct: Double,
+    val dayPnlNative: Double,
+    val marketValueNative: Double,
+    val unrealizedPnlNative: Double,
+    val unrealizedPnlPct: Double,
+    val realizedPnlNative: Double,
+    val optionsNetNative: Double,
+    val netDividendsNative: Double,
+    val totalFeesNative: Double,
+    val totalPnlNative: Double,
+    val weightPctOfNav: Double,
     val buyCount: Int,
     val sellCount: Int,
-    val optionBuyCount: Int,
-    val optionSellCount: Int,
-    val assignmentCount: Int,
-    val equityBuys: Double,
-    val equitySells: Double,
-    val optionBuys: Double,
-    val optionSells: Double,
-    val grossDividends: Double,
-    val withholdingTax: Double,
-    val totalFees: Double,
-    val otherIncome: Double,
-    val netCashflow: Double,
-    val grossTurnover: Double,
-    val deployedCapitalNative: Double,
+    val winExits: Int,
+    val lossExits: Int,
+    val avgHoldDays: Double?,
     val activeOptionCount: Int,
+    val splitNotes: List<String>,
+    val grossTurnoverNative: Double,
     val firstDate: String,
     val lastDate: String,
-    val recentTransactions: List<PortfolioTransaction>
+    val recentFills: List<TradeFillRecord>
 ) {
-    val optionsNet: Double get() = optionSells + optionBuys
-    val netDividends: Double get() = grossDividends + withholdingTax + otherIncome
-    val totalIncome: Double get() = optionsNet + netDividends
-    val totalTradeCount: Int get() = buyCount + sellCount + optionBuyCount + optionSellCount
-    val netCashflowMyr: Double get() = netCashflow * fxToMyr
-    val deployedCapitalMyr: Double get() = deployedCapitalNative * fxToMyr
-    val grossTurnoverMyr: Double get() = grossTurnover * fxToMyr
-    val totalIncomeMyr: Double get() = totalIncome * fxToMyr
-    val totalFeesMyr: Double get() = totalFees * fxToMyr
+    val marketValueMyr: Double get() = marketValueNative * fxToMyr
+    val costBasisMyr: Double get() = costBasisNative * fxToMyr
+    val unrealizedPnlMyr: Double get() = unrealizedPnlNative * fxToMyr
+    val realizedPnlMyr: Double get() = realizedPnlNative * fxToMyr
+    val dayPnlMyr: Double get() = dayPnlNative * fxToMyr
+    val optionsNetMyr: Double get() = optionsNetNative * fxToMyr
+    val netDividendsMyr: Double get() = netDividendsNative * fxToMyr
+    val totalFeesMyr: Double get() = totalFeesNative * fxToMyr
+    val totalPnlMyr: Double get() = totalPnlNative * fxToMyr
+    val grossTurnoverMyr: Double get() = grossTurnoverNative * fxToMyr
+    val totalTradeCount: Int get() = buyCount + sellCount
 }
 
 data class OptionContractSummary(
@@ -256,8 +313,15 @@ data class OptionContractSummary(
     val isOpen: Boolean,
     val daysToExpiry: Long,
     val notionalExposure: Double,
-    val lastTradeDate: String
-)
+    val lastTradeDate: String,
+    // Live market enrichment:
+    val underlyingSpotPrice: Double? = null,
+    val distancePctFromStrike: Double? = null, // positive = OTM cushion, negative = ITM danger
+    val isItm: Boolean = false,
+    val underlyingSharesHeld: Double = 0.0
+) {
+    val isCoveredCall: Boolean get() = isCall && isShort && underlyingSharesHeld >= 99.5
+}
 
 data class OptionUnderlyingScore(
     val underlying: String,
@@ -291,9 +355,31 @@ data class OptionsDeskSummary(
     val putsNetPnlUsd: Double,
     val activePutCollateralUsd: Double,
     val activeCallNotionalUsd: Double,
+    val openItmCount: Int,
     val openContracts: List<OptionContractSummary>,
     val allContracts: List<OptionContractSummary>,
     val byUnderlying: List<OptionUnderlyingScore>
+)
+
+data class TradePerformanceStats(
+    val hasFillData: Boolean,
+    val totalClosedExits: Int,
+    val winningExits: Int,
+    val losingExits: Int,
+    val winRatePct: Double,
+    val profitFactor: Double,
+    val payoffRatio: Double,
+    val expectancyMyr: Double,
+    val avgWinMyr: Double,
+    val avgLossMyr: Double,
+    val avgHoldDaysAll: Double,
+    val avgHoldDaysWin: Double,
+    val avgHoldDaysLoss: Double,
+    val bestExitLabel: String,
+    val bestExitPnlMyr: Double,
+    val worstExitLabel: String,
+    val worstExitPnlMyr: Double,
+    val splitsDetectedCount: Int
 )
 
 data class MonthlyPortfolioMetric(
@@ -303,7 +389,8 @@ data class MonthlyPortfolioMetric(
     val withdrawalsMyr: Double,
     val cumulativeNetFundedMyr: Double,
     val endCashMyr: Double,
-    val estimatedDeployedMyr: Double,
+    val realizedEquityMyr: Double,
+    val cumulativeTotalRealizedMyr: Double,
     val optionsNetUsd: Double,
     val optionsNetMyr: Double,
     val netDividendsMyr: Double,
@@ -313,13 +400,14 @@ data class MonthlyPortfolioMetric(
 
 data class StrategyBucketSummary(
     val bucket: String,
-    val underlyingCount: Int,
+    val openCount: Int,
+    val totalCount: Int,
     val tradeCount: Int,
-    val deployedMyr: Double,
+    val marketValueMyr: Double,
+    val navSharePct: Double,
+    val unrealizedPnlMyr: Double,
+    val totalPnlMyr: Double,
     val turnoverMyr: Double,
-    val incomeMyr: Double,
-    val feesMyr: Double,
-    val netCashflowMyr: Double,
     val turnoverSharePct: Double
 )
 
@@ -332,7 +420,8 @@ data class TradingCadenceSummary(
     val peakMonthTrades: Int,
     val peakMonthLabel: String,
     val avgTicketMyr: Double,
-    val leveragedEtfTurnoverSharePct: Double
+    val leveragedEtfTurnoverSharePct: Double,
+    val leveragedEtfNavSharePct: Double
 )
 
 data class PortfolioInsight(
@@ -347,18 +436,33 @@ data class PortfolioInsight(
 data class PortfolioSnapshot(
     val sourceLabel: String,
     val syncedAt: String,
-    val rawRowCount: Int,
-    val deduplicatedRowCount: Int,
+    val hasFillData: Boolean,
+    val quotesLiveCount: Int,
+    val quotesTotalOpenCount: Int,
+    val quotesAsOf: String,
+    val rawTxCount: Int,
+    val deduplicatedTxCount: Int,
     val duplicatesRemoved: Int,
+    val fillsCount: Int,
     val firstDate: String,
     val latestDate: String,
     val fxRatesToMyr: Map<String, Double>,
     val fxSourceLabel: String,
+    // Portfolio NAV & Return
     val totalDepositsMyr: Double,
     val totalWithdrawalsMyr: Double,
     val netFundedMyr: Double,
     val totalCashMyr: Double,
-    val totalDeployedMyr: Double,
+    val totalMarketValueMyr: Double,
+    val totalCostBasisMyr: Double,
+    val totalNavMyr: Double,
+    val totalNetReturnMyr: Double,
+    val totalNetReturnPct: Double,
+    val todayPnlMyr: Double,
+    val todayPnlPct: Double,
+    // P&L Waterfall Attribution
+    val equityRealizedPnlMyr: Double,
+    val equityUnrealizedPnlMyr: Double,
     val totalNetOptionsMyr: Double,
     val totalNetDividendsMyr: Double,
     val totalGrossDividendsMyr: Double,
@@ -367,29 +471,33 @@ data class PortfolioSnapshot(
     val totalAccountFeesMyr: Double,
     val totalInterestExpenseMyr: Double,
     val totalFrictionMyr: Double,
+    val fxAndOtherAttributionMyr: Double,
+    // Turnover & Counts
     val totalTurnoverMyr: Double,
     val totalTradeCount: Int,
     val effectiveOverallFeeBps: Double,
+    // Breakdowns
     val currencies: List<CurrencyAccountSummary>,
-    val underlyings: List<UnderlyingSummary>,
+    val holdings: List<HoldingPosition>,
+    val openHoldings: List<HoldingPosition>,
     val optionsDesk: OptionsDeskSummary,
+    val tradeStats: TradePerformanceStats,
     val monthlyMetrics: List<MonthlyPortfolioMetric>,
     val strategyBuckets: List<StrategyBucketSummary>,
     val cadence: TradingCadenceSummary,
     val insights: List<PortfolioInsight>,
+    val fills: List<TradeFillRecord>,
     val transactions: List<PortfolioTransaction>
 ) {
-    val usdToMyr: Double get() = fxRatesToMyr["USD"] ?: 4.05
-    val totalIncomeMyr: Double get() = totalNetOptionsMyr + totalNetDividendsMyr
-    val netIncomeAfterDragMyr: Double get() = totalIncomeMyr + totalExecutionFeesMyr + totalAccountFeesMyr + totalInterestExpenseMyr
-    val cashReservePct: Double
-        get() = if (netFundedMyr > 0.0) (totalCashMyr / netFundedMyr * 100.0).coerceIn(0.0, 200.0) else 0.0
-    val frictionPctOfFunded: Double
-        get() = if (netFundedMyr > 0.0) (kotlin.math.abs(totalFrictionMyr) / netFundedMyr * 100.0) else 0.0
+    val usdToMyr: Double get() = fxRatesToMyr["USD"] ?: 4.10
+    val cashWeightPct: Double get() = if (totalNavMyr > 0.0) (totalCashMyr / totalNavMyr * 100.0).coerceIn(0.0, 100.0) else 0.0
+    val investedWeightPct: Double get() = if (totalNavMyr > 0.0) (totalMarketValueMyr / totalNavMyr * 100.0).coerceIn(0.0, 100.0) else 0.0
+    val unrealizedReturnPct: Double get() = if (totalCostBasisMyr > 0.0) (equityUnrealizedPnlMyr / totalCostBasisMyr * 100.0) else 0.0
+    val frictionPctOfFunded: Double get() = if (netFundedMyr > 0.0) (kotlin.math.abs(totalFrictionMyr) / netFundedMyr * 100.0) else 0.0
 
     fun convertFromMyr(myrValue: Double, target: PortfolioDisplayCurrency): Double =
         when (target) {
             PortfolioDisplayCurrency.MYR, PortfolioDisplayCurrency.NATIVE -> myrValue
-            PortfolioDisplayCurrency.USD -> if (usdToMyr > 0.0) myrValue / usdToMyr else myrValue / 4.05
+            PortfolioDisplayCurrency.USD -> if (usdToMyr > 0.0) myrValue / usdToMyr else myrValue / 4.10
         }
 }
