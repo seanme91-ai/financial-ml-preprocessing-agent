@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="portfolio_sync_prefs.xml" />
+        <exclude domain="file" path="portfolio_ledger_cache.csv" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="portfolio_sync_prefs.xml" />
+        <exclude domain="file" path="portfolio_ledger_cache.csv" />
+    </device-transfer>
+</data-extraction-rules>

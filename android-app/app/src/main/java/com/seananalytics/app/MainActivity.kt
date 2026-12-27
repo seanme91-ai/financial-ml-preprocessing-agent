@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Public
@@ -37,6 +38,8 @@ import com.seananalytics.app.ui.MacroRegimeScreen
 import com.seananalytics.app.ui.MacroRegimeViewModel
 import com.seananalytics.app.ui.MarketsScreen
 import com.seananalytics.app.ui.MarketsViewModel
+import com.seananalytics.app.ui.PortfolioScreen
+import com.seananalytics.app.ui.PortfolioViewModel
 import com.seananalytics.app.ui.YieldCurveScreen
 import com.seananalytics.app.ui.YieldCurveViewModel
 import com.seananalytics.app.ui.theme.ElectricBlue
@@ -69,6 +72,7 @@ fun SeanAnalyticsRoot(
     macroRegimeViewModel: MacroRegimeViewModel = viewModel(),
     aiTrendsViewModel: AiTrendsViewModel = viewModel(),
     globalEconomyViewModel: GlobalEconomyViewModel = viewModel(),
+    portfolioViewModel: PortfolioViewModel = viewModel(),
     updateViewModel: UpdateViewModel = viewModel()
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -100,35 +104,42 @@ fun SeanAnalyticsRoot(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Rounded.ShowChart, contentDescription = "Markets") },
-                    label = { Text("Markets", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    label = { Text("Markets", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = navColors
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Rounded.Timeline, contentDescription = "Yield Curves") },
-                    label = { Text("Yields", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    label = { Text("Yields", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = navColors
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Rounded.Hub, contentDescription = "Macro Regime Network") },
-                    label = { Text("Regime", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    label = { Text("Regime", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = navColors
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "World AI Trends") },
-                    label = { Text("AI", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    label = { Text("AI", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = navColors
                 )
                 NavigationBarItem(
                     selected = selectedTab == 4,
                     onClick = { selectedTab = 4 },
                     icon = { Icon(Icons.Rounded.Public, contentDescription = "Global Economy") },
-                    label = { Text("Economy", fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    label = { Text("Economy", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    colors = navColors
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 5,
+                    onClick = { selectedTab = 5 },
+                    icon = { Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = "Portfolio") },
+                    label = { Text("Portfolio", fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = navColors
                 )
             }
@@ -163,8 +174,15 @@ fun SeanAnalyticsRoot(
                 modifier = Modifier.padding(innerPadding)
             )
 
-            else -> GlobalEconomyScreen(
+            4 -> GlobalEconomyScreen(
                 viewModel = globalEconomyViewModel,
+                updateAvailable = updateState.updateAvailable,
+                onUpdateClick = { updateViewModel.openDialog() },
+                modifier = Modifier.padding(innerPadding)
+            )
+
+            else -> PortfolioScreen(
+                viewModel = portfolioViewModel,
                 updateAvailable = updateState.updateAvailable,
                 onUpdateClick = { updateViewModel.openDialog() },
                 modifier = Modifier.padding(innerPadding)
