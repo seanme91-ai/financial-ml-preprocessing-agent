@@ -80,7 +80,7 @@ import kotlin.math.roundToInt
 
 private val AmberFlat = Color(0xFFF59E0B)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YieldCurveScreen(
     viewModel: YieldCurveViewModel,
@@ -89,12 +89,6 @@ fun YieldCurveScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsState()
-    val dates = state.dataset?.dates.orEmpty()
-    val activeDateStr = if (dates.isNotEmpty()) {
-        dates[state.selectedDateIndex.coerceIn(0, dates.lastIndex)]
-    } else {
-        "—"
-    }
 
     Column(
         modifier = modifier
@@ -138,13 +132,31 @@ fun YieldCurveScreen(
             )
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        YieldCurveContent(viewModel = viewModel)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun YieldCurveContent(
+    viewModel: YieldCurveViewModel,
+    modifier: Modifier = Modifier
+) {
+    val state by viewModel.uiState.collectAsState()
+    val dates = state.dataset?.dates.orEmpty()
+    val activeDateStr = if (dates.isNotEmpty()) {
+        dates[state.selectedDateIndex.coerceIn(0, dates.lastIndex)]
+    } else {
+        "—"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             // 1. Mode & Selection Controls Card
             Card(
                 colors = CardDefaults.cardColors(containerColor = NavySurface),
@@ -523,7 +535,6 @@ fun YieldCurveScreen(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-        }
     }
 }
 

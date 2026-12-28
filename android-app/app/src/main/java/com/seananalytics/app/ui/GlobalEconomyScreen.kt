@@ -56,7 +56,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,15 +108,23 @@ private val EconAmber = Color(0xFFF59E0B)
 private val EconPurple = Color(0xFFA855F7)
 private val EconTeal = Color(0xFF14B8A6)
 
+private enum class EconomySubSection(val label: String) {
+    MACRO("Global Macro"),
+    YIELD_CURVES("Yield Curves")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlobalEconomyScreen(
     viewModel: GlobalEconomyViewModel,
+    yieldCurveViewModel: YieldCurveViewModel,
     updateAvailable: Boolean,
     onUpdateClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsState()
+    val yieldState by yieldCurveViewModel.uiState.collectAsState()
+    var selectedSection by rememberSaveable { mutableStateOf(EconomySubSection.MACRO) }
     val context = LocalContext.current
 
     fun openUrl(url: String) {
@@ -136,14 +147,20 @@ fun GlobalEconomyScreen(
             title = {
                 Column {
                     Text(
-                        text = "Global Economy",
+                        text = if (selectedSection == EconomySubSection.MACRO) "Global Economy" else "Sovereign Yield Curves",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
-                    val subtitle = state.dataset?.let { ds ->
-                        "${ds.sourceLabel} • As of ${ds.latestDate} • Agent 10 (12 Countries + MY)"
-                    } ?: "Agent 10 • Major Economies & Malaysia Live Macro Intelligence"
+                    val subtitle = if (selectedSection == EconomySubSection.MACRO) {
+                        state.dataset?.let { ds ->
+                            "${ds.sourceLabel} • As of ${ds.latestDate} • Agent 10 (12 Countries + MY)"
+                        } ?: "Agent 10 • Major Economies & Malaysia Live Macro Intelligence"
+                    } else {
+                        yieldState.dataset?.let { ds ->
+                            "${ds.sourceLabel} • 7 Economies • As of ${ds.latestDate}"
+                        } ?: "Loading global sovereign yield curves..."
+                    }
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
@@ -155,16 +172,66 @@ fun GlobalEconomyScreen(
             },
             actions = {
                 AppUpdateIconButton(updateAvailable = updateAvailable, onClick = onUpdateClick)
-                IconButton(onClick = { viewModel.refresh(forceRefresh = true) }) {
+                IconButton(
+                    onClick = {
+                        if (selectedSection == EconomySubSection.MACRO) {
+                            viewModel.refresh(forceRefresh = true)
+                        } else {
+                            yieldCurveViewModel.refresh(forceRefresh = true)
+                        }
+                    }
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh Agent 10 Global Economy data",
+                        contentDescription = if (selectedSection == EconomySubSection.MACRO) {
+                            "Refresh Agent 10 Global Economy data"
+                        } else {
+                            "Refresh yield curves"
+                        },
                         tint = ElectricBlue
                     )
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = NavyBackground)
         )
+
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp)
+        ) {
+            EconomySubSection.entries.forEachIndexed { index, section ->
+                SegmentedButton(
+                    selected = selectedSection == section,
+                    onClick = { selectedSection = section },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = EconomySubSection.entries.size
+                    ),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = ElectricBlue.copy(alpha = 0.22f),
+                        activeContentColor = ElectricBlue,
+                        activeBorderColor = ElectricBlue,
+                        inactiveContainerColor = NavySurfaceHigh,
+                        inactiveContentColor = TextSecondary,
+                        inactiveBorderColor = SubtleBorder
+                    )
+                ) {
+                    Text(
+                        text = section.label,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        if (selectedSection == EconomySubSection.YIELD_CURVES) {
+            YieldCurveContent(viewModel = yieldCurveViewModel)
+            return@Column
+        }
 
         if (state.isLoading && state.dataset == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
